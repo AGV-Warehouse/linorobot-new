@@ -648,3 +648,50 @@ Pass criteria, after `sudo reboot` with nothing started by hand:
 
 Logs: `journalctl -u agv-bringup -u agv-navigation -u claude-remote -f`.
 Manual work: `sudo systemctl stop agv-navigation agv-bringup` before launching by hand.
+
+## 26. D435i object detection, located in the map
+
+What changed: `linorobot2_bringup/launch/camera.launch.py` starts the D435i
+(color + depth aligned to color, 640x480 @ 15 fps requested, IMU and
+pointcloud off), a static `base_footprint -> camera_link` mount transform
+(`cam_x/y/z/yaw/pitch` args, **defaults are placeholders until the mount is
+measured**) and `scripts/object_detector.py`. The detector runs YOLOX-nano
+(COCO 80 classes, Apache-2.0) with OpenCV DNN on the CPU, takes the median
+aligned depth in the middle of each box, deprojects it and transforms it into
+`map` through TF (so it works under slam_toolbox or AMCL), then merges repeated
+sightings into tracked objects. Outputs: `/detections`
+(`vision_msgs/Detection2DArray`, pixels + camera-frame position),
+`/detected_objects` (`Detection3DArray`, map frame, confirmed after 3 sightings,
+forgotten after 30 s unseen), `/detected_objects/markers` (RViz) and, with
+`debug_image:=true`, `/detections/image`. It is NOT started by `robot.launch.py`
+or at boot, and it does not feed Nav2 (the lidar costmaps already see obstacles).
+
+Model (once): `mkdir -p ~/models && curl -L -o ~/models/yolox_nano.onnx
+https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx`
+(sha256 `c789161e...0b7d`).
+
+```bash
+python3 linorobot2_bringup/scripts/object_detector.py --selftest            # PASS
+python3 linorobot2_bringup/scripts/object_detector.py --bench ~/models/yolox_nano.onnx some.jpg
+ros2 launch linorobot2_bringup camera.launch.py                              # needs map TF
+ros2 launch linorobot2_bringup camera.launch.py map_frame:=base_footprint    # no SLAM/AMCL
+```
+
+Pass criteria: the detector logs `opencv-dnn cpu` and every 30 s a rate of
+5-8 Hz; `ros2 topic echo /detected_objects` lists objects whose positions match
+reality (tape-measure one object: within ~0.2 m at 2 m once the mount TF is
+measured); an object stays put in RViz (`map` fixed frame) while the robot turns.
+
+Run on the robot 2026-12-03 (camera on a USB 2 port, robot stationary, no
+`map`/`odom` TF because `/odom/unfiltered` was down): selftest PASS; YOLOX
+reference image bench 112 ms (dog/bicycle/car found); camera delivered ~9-11
+fps; detector 5.8 Hz at 106 ms/inference, ~2.2 cores (`threads:=4`); in
+`base_footprint` a door 1.6-2 m ahead-right was placed correctly but classed
+`refrigerator` (COCO has no door) and split into two tracks. Not yet checked:
+the `map` frame, a measured mount TF, accuracy with a tape measure.
+
+Known limits: COCO classes only (doors and white panels read as
+`refrigerator`; restrict with the `classes` parameter); the D435i IMU does not
+start on USB 2 (unused); GPU inference needs JetPack's CUDA/TensorRT
+(`sudo apt install nvidia-jetpack`, not installed) plus onnxruntime-gpu, which
+the detector picks up automatically.
