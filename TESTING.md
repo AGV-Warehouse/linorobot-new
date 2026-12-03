@@ -385,7 +385,271 @@ drive directions, and the robot visibly tracks straight — lateral drift under
 mechanical (wheel diameter mismatch / slip) — measure the wheels, don't retune
 the trim.
 
-## Fleet bridge integration (2026-10-24)
+## 16. Nucleo-H753ZI base controller (replaces the Teensy)
+
+**What changed (2026-10):** the firmware builds for a Nucleo-H753ZI as well as
+the Teensy (`-e nucleo_h753zi`). `include/fdcan_h7.h` drives FDCAN1 on PD0/PD1
+at 1 Mbps with the bit timing verified on this board; micro-ROS runs over the
+ST-LINK virtual COM port at 921600. Motor logic, `config.h` constants and
+topics are unchanged. New on the Nucleo: a bus-off is cleared on the next CAN
+poll (the Teensy's FlexCAN already did this). Wiring: HARDWARE.md → "CAN bus
+(Nucleo-H753ZI)". The first port (`claude/teensy-nucleo-migration-b9g26c`)
+was never pushed; this is a fresh port from `main`.
+
+Do these in order. Don't move on until each passes.
+
+1. **Host sim** (section 2). Pass: `ALL SCENARIOS PASS`.
+2. **Build:** `cd firmware && ~/.platformio/penv/bin/pio run -e nucleo_h753zi`.
+   Pass: `[SUCCESS]`. The first build compiles micro-ROS and is slow.
+3. **Wiring, everything unpowered:** meter in continuity mode. Pass: CN9 pin 23
+   beeps to GND; CN9-25 beeps to the transceiver RXD and CN9-27 to TXD;
+   transceiver RS/S beeps to GND; about 60 Ω across CANH–CANL.
+4. **Flash, motor battery OFF, wheels up:**
+   ```bash
+   pkill -f micro_ros_agent    # or stop robot.launch.py
+   cd firmware && ~/.platformio/penv/bin/pio run -e nucleo_h753zi -t upload
+   ```
+   Pass: `** Verified OK **` and `[SUCCESS]`.
+5. **micro-ROS link:** start `robot.launch.py` (it starts the one agent).
+   Pass: LD1 green on within ~5 s, and
+   `ros2 topic hz /odom/unfiltered` reads about 50 Hz.
+6. **CAN link, wheels still up:** motor battery ON, then press the Nucleo's
+   black reset button (B2). Pass: one small enable twitch per motor then a held
+   brake (section 1), and in
+   `ros2 topic echo /motor_current --once --field data`, `[4]` = `[5]` = 0 with
+   `[2]` higher on each read. `[4]` climbing with `[5]` = 0 → TX path (CN9-27
+   wire, mode pin), see TROUBLESHOOTING.md → "CAN link health".
+7. **Wheels-up drive** with `teleop_keyboard.py`. Pass: forward drives both
+   wheels in the forward direction and `/odom/unfiltered` `twist.linear.x` is
+   positive; turning works both ways; releasing the key stops the wheels within
+   about 0.4 s (`CMD_VEL_TIMEOUT_MS`).
+8. **Bus-off recovery, wheels up, zero command:** pull the CN9-27 (TX) wire
+   for ~5 s, then plug it back in. Pass: `[4]` climbs while it's out, falls
+   back to 0 within a few seconds after, and teleop drives again **without a
+   reset**.
+9. **Serial soak:** leave it connected for 10 minutes. Pass: `/odom/unfiltered`
+   holds about 50 Hz and the launch log shows no agent reconnects. If it
+   flaps, drop to 460800 on both sides (`Serial.begin()` in `main.cpp` and the
+   `micro_ros_baudrate` launch argument) and retest.
+10. **Tape test** (section 4), once. Pass: within ±0.05 m with
+    `ERPM_TO_WHEEL_RADPS` unchanged. The constant is motor-side; if it needs
+    changing, something else moved.
+
+## 17. mpu6050_imu driver (Jetson I2C bus 7)
+
+`robot.launch.py` includes `mpu6050_imu/launch/imu.launch.py`, but the package
+was never in this repo. `mpu6050_imu/` is a from-scratch replacement: reads the
+MPU6050 at 0x68 on `/dev/i2c-7` directly (no smbus dependency), publishes
+`sensor_msgs/Imu` on `imu/data` at 100 Hz in `imu_link`, reliable QoS. No
+orientation (`orientation_covariance[0] = -1`) and no TF; the EKF fuses only
+`angular_velocity.z`. Gyro bias is measured over the first 2 s — **keep the
+robot still while it starts**; motion is detected and logged as a WARN.
+`imu_logger` from the old package is not reimplemented.
+
+```bash
+ros2 launch mpu6050_imu imu.launch.py i2c_bus:=7 i2c_addr:=104
+# log: "Gyro bias [...] dps ... (noise std <0.5 dps)" with no motion WARN
+ros2 topic hz /imu/data                          # ~100 Hz
+ros2 topic echo /imu/data --once                 # linear_acceleration.z ~ +9.8
+```
+
+Pass criteria (measured 2026-10-15, robot at rest): 100.0 Hz, accel z
+9.77 m/s², gyro z mean +0.004 dps, std 0.087 dps. Sign check: rotating left
+(teleop `j`, CCW from above) must give **positive** `angular_velocity.z`,
+matching `odom/unfiltered` `twist.angular.z`.
+
+Note: the Nucleo firmware also advertises `/imu/data` (publisher count 2) but
+publishes nothing unless an MPU6050 is wired to the MCU — harmless.
+
+## 18. SLAM updates while spinning in place
+
+`slam.yaml`: `check_min_dist_and_heading_precisely: true`. slam_toolbox's
+scan gate (`shouldProcessScan`, 2.8.x) otherwise rejects every scan until the
+robot has moved >= 0.8 * `minimum_travel_distance` and ignores heading, so a
+pure in-place rotation never adds a scan: `/pose` and the map page arrow freeze
+and the map doesn't change. Odometry was verified correct during the spin
+(2026-10-21: imu / wheel / EKF / rf2o yaw rates all agree, ~±1.0 rad/s), so
+this was purely the gate.
+
+```bash
+ros2 param get /slam_toolbox check_min_dist_and_heading_precisely   # True
+ros2 topic hz /pose     # spin in place with teleop j/l: ~5 Hz (one per 0.1 rad
+                        # at 1 rad/s, capped by minimum_time_interval 0.2 s);
+                        # 0 Hz before the fix
+```
+
+Pass: while spinning in place, `/pose` publishes and the robot arrow on
+`http://<robot-ip>:8000` rotates with the robot; stationary, `/pose` is silent.
+
+## 19. Wheel turn-rate calibration (effective track width)
+
+`config.h`: `LR_WHEELS_DISTANCE` 0.37921 -> 0.3963 (effective, not the tape
+measurement). With 0.37921, wheel odometry over-reported in-place rotation
+by 4.5% vs SLAM scan matching (and rf2o / IMU), and commanded turns ran
+~4% slow, since the same track is used for cmd_vel -> wheel speeds.
+
+Procedure: record wheel `odom/unfiltered` twist.angular.z, rf2o, and the
+SLAM `map->base_footprint` yaw while spinning in place 2+ turns at
+~0.4 rad/s (teleop `turn:=0.4`), integrate each, and scale the track by
+wheel/SLAM.
+
+Pass criteria (measured 2026-10-22 after flashing, ~6 turns at 0.39 rad/s):
+wheel 2213.0 deg vs SLAM 2221.0 deg (0.996) and rf2o 2214.9 deg. Before:
+802.4 vs 766.5 deg (1.047). Host sim passes.
+
+## 20. Nav2 BT path resolved at launch (no hard-coded home dir)
+
+`navigation.yaml` had `default_nav_to_pose_bt_xml` hard-coded to
+`/home/jetson1/Desktop/linorobot2/...`. On any other machine bt_navigator
+failed to activate ("Couldn't open input XML file"), the lifecycle manager
+aborted bringup (waypoint_follower and docking_server also left inactive), and every
+goal was rejected with "Action server is inactive". `navigation.launch.py`
+now rewrites that param to this package's `share/config/` path via
+`RewrittenYaml`.
+
+```bash
+ros2 lifecycle get /bt_navigator          # active [3]
+# container log must NOT contain "Couldn't open input XML file"
+```
+
+## 21. Tighter goal tolerance (0.10 m / 0.15 rad)
+
+`navigation.yaml` `general_goal_checker`: 0.35 m / 0.35 rad -> 0.10 m /
+0.15 rad. The robot visibly stopped short of goals although AMCL was well
+localized (2026-10-22: 82% of scan points within 5 cm of map walls at the
+AMCL pose, sigma ~0.09 m / 5 deg). Live-settable without restart:
+
+```bash
+ros2 param set /controller_server general_goal_checker.xy_goal_tolerance 0.10
+ros2 param set /controller_server general_goal_checker.yaw_goal_tolerance 0.15
+```
+
+Pass: on arrival, the robot is within ~10 cm / ~9 deg of the goal marker and
+the goal returns SUCCEEDED without back-and-forth creeping. If it creeps or
+the goal times out near the end, relax xy to 0.15.
+
+## 22. EKF: wheel-only yaw rate (IMU removed from fusion)
+
+`ekf.yaml`: `imu0` commented out. The EKF previously fused only the IMU's
+yaw rate, weighted ~10x over the wheels. Over three in-place spin tests
+the MPU6050 gyro-z scale vs SLAM/rf2o was -2.5% (1 rad/s), -1%, then
+-8.6% (both 0.39 rad/s), with config registers verified (0x1B=0x08
++/-500 dps, 0x1A=0x03). Unstable scale = under-reported turns = doubled
+walls in SLAM maps. Wheel yaw (section 19) matches SLAM within 0.4%.
+
+```bash
+ros2 param get /ekf_filter_node imu0        # parameter not set
+```
+
+Pass: spin in place ~2 turns at 0.4 rad/s; integrated `/odom` yaw rate
+within ~1% of SLAM `map->base_footprint` yaw. A fresh SLAM map shows
+single (not doubled) walls.
+
+## 23. rosbridge for the AGV fleet web app
+
+**What changed (2026-08-03, ported from the old repo's
+`claude/agv-robot-control-integration-os9no6` branch):** `robot.launch.py`
+now starts `rosbridge_server` (WebSocket, port 9090) and `rosapi` so the
+agvapp web UI can drive the robot and stream its position — `/amcl_pose`,
+`/map`, `/cmd_vel`, `/goal_pose` and the Nav2 cancel service flow through
+it. Disable with `rosbridge:=false`; port via `rosbridge_port:=<n>`.
+Also: `rosbridge_server`/`rosapi` exec_depends in `linorobot2_bringup`,
+`ros-$ROS_DISTRO-rosbridge-suite` in `install.bash`, a standalone
+`rosbridge` service in `docker/docker-compose.yaml`, and a README section
+("Web fleet app (rosbridge)") with the start order and the 30-second
+`/initialpose` rule.
+
+Verify (needs `sudo apt install ros-jazzy-rosbridge-suite` once):
+
+```bash
+ros2 launch linorobot2_bringup robot.launch.py
+# from a laptop on the LAN:
+python3 -c "import websocket; ws=websocket.create_connection('ws://<robot-ip>:9090'); \
+ws.send('{\"op\":\"subscribe\",\"topic\":\"/scan\"}'); print(ws.recv()[:120])"
+```
+
+**Pass:** the WebSocket connects and the subscribe returns `/scan` messages;
+with `rosbridge:=false`, `ros2 node list` shows neither
+`rosbridge_websocket` nor `rosapi`, and nothing listens on 9090
+(`ss -tlnp | grep 9090`). Jetson CPU note: rosbridge is idle-cheap but
+serializing `/map` or high-rate `/scan` subscriptions costs CPU — the web
+app should throttle its subscriptions (see `agvapp/docs/ros-bridge-contract.md`).
+
+## 24. Object boxes from the operator app in the global costmap
+
+New node `linorobot2_navigation/scripts/object_boxes.py`, started by
+`navigation.launch.py`. It republishes `/map` as `/map_nav` (latched) with the
+operator app's object boxes (`/object_boxes`, `std_msgs/Float32MultiArray`,
+flat `[xmin, ymin, xmax, ymax, ...]` in map-frame meters) stamped in as
+occupied. `navigation.yaml`: the global costmap's `static_layer.map_topic` is
+now `/map_nav`. AMCL and the local costmap are unchanged, so localization
+still uses the raw `/map`. Effect: the planner routes around a whole table or
+chair instead of between its legs.
+
+With no app connected `/map_nav` equals `/map`. Boxes are kept until replaced
+or until navigation restarts. If the node is not running the global costmap
+has no map and every goal fails to plan.
+
+```bash
+# Mac or Jetson, no ROS needed
+python3 linorobot2_navigation/scripts/object_boxes.py --selftest   # PASS
+
+# Jetson, after colcon build and launching navigation
+ros2 node list | grep object_boxes
+ros2 topic info /map_nav -v | grep -c "Node name:"     # 2: object_boxes + global_costmap
+# One 0.5 m box at the map origin (robot stationary; this moves nothing).
+# The QoS flags are REQUIRED: object_boxes subscribes TRANSIENT_LOCAL, and
+# the CLI's default VOLATILE publisher never matches it (pub waits forever).
+ros2 topic pub --once --qos-durability transient_local --qos-reliability reliable \
+  /object_boxes std_msgs/msg/Float32MultiArray "{data: [0.0, 0.0, 0.5, 0.5]}"
+```
+
+Pass: the node logs `1 object boxes from the app`; in RViz the global costmap
+shows a new inflated square at (0..0.5, 0..0.5). With the app open
+(agvapp `TESTING.md` section 4), a goal behind a boxed object produces a
+`/plan` that goes around the box. Publishing `{data: []}` removes the boxes.
+
+Run on the robot 2026-11-11 (stationary checks only): object_boxes,
+amcl, map_server once each, no slam_toolbox; `/map_nav` 1 publisher +
+1 subscriber; box and clear logged `1` / `0 object boxes from the app`; the
+app connected via rosbridge and its latched `/object_boxes` matched (rosbridge
+publishes TRANSIENT_LOCAL by default). Planning around a box is **not yet
+verified**: the only goal sent failed because AMCL was mislocalized
+(TROUBLESHOOTING.md, "stuck in a corner"). If goals fail with a planner "start occupied"
+error, the robot is standing inside a box: shrink it with the app's sliders.
+To revert: delete the `map_topic: /map_nav` line.
+
+## 25. Start bringup, navigation and Claude Remote Control at boot
+
+What changed: `linorobot2_bringup/systemd/` adds three systemd units, a launcher
+script and a udev rule. `agv-bringup` runs `robot.launch.py slam:=false` once
+`/dev/ttyACM0` and the lidar exist (it refuses to start a second micro-ROS agent
+if the port is busy). `agv-navigation` waits for `/odom/unfiltered`, then starts
+`navigation.launch.py` on `maps/map_new.yaml` (override with `AGV_MAP=`).
+`claude-remote` runs `claude remote-control --name agv-jetson` in this repo.
+`99-rplidar.rules` creates `/dev/rplidar`.
+
+Install (once): `sudo linorobot2_bringup/systemd/install.sh`
+
+Also once: run `claude` in this repo and accept the workspace trust prompt.
+Otherwise `claude-remote` loops on `Error: Workspace not trusted` (systemd has
+no terminal to show the dialog). The Remote Control link is printed in
+`journalctl -u claude-remote`.
+
+Pass criteria, after `sudo reboot` with nothing started by hand:
+- `ls -l /dev/rplidar` points at the CP2102 tty.
+- `systemctl status agv-bringup agv-navigation claude-remote` are all `active (running)`.
+- `fuser -v /dev/ttyACM0` shows exactly one micro_ros_agent.
+- `ros2 topic hz /odom/unfiltered` and `/scan` both publish; Nav2 nodes are active
+  (`ros2 lifecycle get /bt_navigator` = active).
+- The AGV app connects on :9090 and the robot pose is on the map (re-set the pose if not).
+- claude.ai/code (or the Claude app) lists the session `agv-jetson`.
+- The robot does not move until a goal is sent.
+
+Logs: `journalctl -u agv-bringup -u agv-navigation -u claude-remote -f`.
+Manual work: `sudo systemctl stop agv-navigation agv-bringup` before launching by hand.
+
+## 26. Fleet bridge integration (2026-10-24)
 
 The new linorobot2_fleet_bridge package is separate from single-robot navigation.
 The launch defaults start_hardware=false and commissioned=false. Existing firmware,
@@ -414,7 +678,8 @@ motion. Confirm actual stop before pause/cancel acknowledgement. Check path
 containment and stopping margin with the real footprint. Import the commissioned
 openTCS model and verify two-car mutual exclusion, Broker reconnect and independent
 robot/Adapter/openTCS restart before operating a fleet.
-# Fleet framework protocol and recovery update (2026-10-25)
+
+## 27. Fleet framework protocol and recovery update (2026-10-25)
 
 Server/UI/robot now live in three independent repositories: Fleetserver, agvapp,
 and linorobot-new. Robot changes are confined to linorobot2_fleet_bridge; no
@@ -455,7 +720,7 @@ requires explicit safe-to-move authorization. An openTCS-only failure with Broke
 alive permits the previously released base to finish; this profile has no master
 heartbeat lease. See Fleetserver/docs/OPERATIONS.zh-CN.md for the recovery matrix.
 
-## Fleet bridge station actions (2026-11-20)
+## 28. Fleet bridge station actions (2026-11-20)
 
 **What changed.** Order nodes may carry typed VDA 2.0 actions (openTCS sends them
 for a destination operation other than NOP): `waitForTrigger`, `pick`, `drop`

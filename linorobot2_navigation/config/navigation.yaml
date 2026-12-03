@@ -66,7 +66,11 @@ bt_navigator:
     # re-entering space the robot just drove through -- then replans, which
     # straightens out doorway approaches. Recovery order: clear costmaps,
     # short retreat, wait, spin (spin last: riskiest next to doorframes).
-    default_nav_to_pose_bt_xml: "/home/jetson1/Desktop/linorobot2/linorobot2_navigation/config/navigate_to_pose_doorway_recovery.xml"
+    # The absolute path is filled in by navigation.launch.py (RewrittenYaml ->
+    # this package's share/config), so it works on any machine/user. A
+    # hard-coded /home/<user>/... path here broke bt_navigator activation
+    # (goals rejected: "Action server is inactive") on a different robot.
+    default_nav_to_pose_bt_xml: "navigate_to_pose_doorway_recovery.xml"
     # 'default_nav_through_poses_bt_xml' uses the default:
     # nav2_bt_navigator/navigate_through_poses_w_replanning_and_recovery.xml
     # They can be set here or via a RewrittenYaml remap from a parent launch file to Nav2.
@@ -114,8 +118,11 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.35
-      yaw_goal_tolerance: 0.35
+      # Was 0.35 m / 0.35 rad (~20 deg): the robot visibly stopped short of the
+      # goal marker. 0.10 m is just above AMCL's ~0.09 m position sigma (tighter
+      # risks creeping back and forth at the 0.05 m/s cap); 0.15 rad ~ 9 deg.
+      xy_goal_tolerance: 0.10
+      yaw_goal_tolerance: 0.15
     # RotationShim rotates in place toward the path heading first (safe with the
     # front-only lidar), then hands off to RegulatedPurePursuit -- the proven
     # controller from the jazzy branch. MPPI was tried here and never produced
@@ -256,6 +263,11 @@ global_costmap:
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
+        # /map plus the operator app's object boxes, from
+        # scripts/object_boxes.py (started by navigation.launch.py). Planning
+        # around a whole table instead of between its legs. AMCL still uses
+        # the raw /map. To go back to the raw map: delete this line.
+        map_topic: /map_nav
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
