@@ -315,6 +315,7 @@ def main():
             self.map_frame = p('map_frame', 'map').value
             self.max_range = p('max_range', 5.0).value
             self.debug_image = p('publish_debug_image', False).value
+            self.max_tf_age = p('max_tf_age', 0.3).value  # s, see lookup()
             classes = p('classes', ['']).value  # [''] = all COCO classes
             self.classes = {c for c in classes if c}
             self.tracker = Tracker(gate=p('track_gate', 0.6).value,
@@ -377,15 +378,7 @@ def main():
 
             k = self.info.k
             fx, fy, cx, cy = k[0], k[4], k[2], k[5]
-            try:
-                tf = self.tf_buf.lookup_transform(
-                    self.map_frame, color.header.frame_id, stamp,
-                    Duration(seconds=0.1)).transform
-            except Exception as e:  # no map yet / camera TF missing
-                tf = None
-                self.get_logger().warn(f'no TF {self.map_frame} <- '
-                                       f'{color.header.frame_id}: {e}',
-                                       throttle_duration_sec=10.0)
+            tf = self.lookup(color.header.frame_id, stamp)
 
             arr2d = Detection2DArray(header=color.header)
             in_map = []
@@ -420,6 +413,29 @@ def main():
             if self.pubimg is not None:
                 self.publish_debug(bgr, dets, color.header)
             self.log_stats()
+
+        def lookup(self, frame, stamp):
+            """map <- camera at the image time. The odom TF (EKF) often lags
+            the camera by ~50-100 ms, and waiting is useless here: the TF
+            listener shares this single-threaded node, so it cannot receive
+            while we block. So fall back to the newest transform if it is
+            within max_tf_age of the image."""
+            try:
+                return self.tf_buf.lookup_transform(
+                    self.map_frame, frame, stamp).transform
+            except Exception:
+                pass
+            try:
+                t = self.tf_buf.lookup_transform(self.map_frame, frame, Time())
+                age = abs((stamp - Time.from_msg(t.header.stamp)).nanoseconds) * 1e-9
+                if age <= self.max_tf_age:
+                    return t.transform
+                err = f'newest TF is {age:.2f} s from the image'
+            except Exception as e:  # no map yet / camera TF missing
+                err = str(e)
+            self.get_logger().warn(f'no TF {self.map_frame} <- {frame}: {err}',
+                                   throttle_duration_sec=10.0)
+            return None
 
         def publish_objects(self):
             stamp = self.get_clock().now().to_msg()

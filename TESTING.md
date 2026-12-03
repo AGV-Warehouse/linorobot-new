@@ -690,6 +690,15 @@ fps; detector 5.8 Hz at 106 ms/inference, ~2.2 cores (`threads:=4`); in
 `refrigerator` (COCO has no door) and split into two tracks. Not yet checked:
 the `map` frame, a measured mount TF, accuracy with a tape measure.
 
+Re-run 2026-12-03 after the Nucleo replug (odom 42 Hz, AMCL and Nav2
+active): the first version never got a `map` TF (`extrapolation into the
+future`: EKF odom TF lags the camera ~50-100 ms and the TF listener cannot
+receive while the single-threaded node blocks). Fixed by falling back to the
+newest transform within `max_tf_age` (0.3 s); warnings dropped to one per
+~30 s. With Nav2 running the detector does 3.3-3.9 Hz (131-137 ms/inference),
+below the 5-8 Hz target. Nothing detectable was in view, so map-frame
+positions are still unverified.
+
 Known limits: COCO classes only (doors and white panels read as
 `refrigerator`; restrict with the `classes` parameter); the D435i IMU does not
 start on USB 2 (unused); GPU inference needs JetPack's CUDA/TensorRT
