@@ -745,3 +745,34 @@ after the timeout; no lift or docking actions exist.
 ros2 service call /fleet/operator_confirm std_srvs/srv/Trigger   # confirm a waiting station action
 ros2 topic echo /fleet/charging_request                           # what the bridge asks the charger
 ```
+
+## 29. Fleet Nav2 config synced with main: object boxes, tighter goal (2026-12-03)
+
+**What changed.** `fleet_navigation.yaml` was copied from an August
+`navigation.yaml`. After merging main into develop it now matches main's
+§21 and §24: the global costmap plans on `map_nav` (operator-app object
+boxes stamped in), and the goal checker is 0.10 m / 0.15 rad (was
+0.35 / 0.35). `fleet.launch.py` now starts `object_boxes.py` (namespaced),
+since without it `map_nav` never appears and no route can plan. The
+doorway-recovery BT was **not** ported: the fleet launch runs no
+bt_navigator or behavior_server, and backup/spin are excluded by design.
+`arrival_tolerance_m` (0.12) in `bridge.yaml` is unchanged and still looser
+than the goal checker.
+
+**Pass criteria.**
+- `pytest linorobot2_fleet_bridge/test/test_namespace_launch.py` passes (it
+  is not registered with `colcon test`; run it directly with ROS sourced).
+- Fleet launch running: `ros2 topic info /map_nav -v` shows one publisher
+  (`object_boxes`) and the global costmap as a subscriber; with a namespace,
+  the same under `/<ns>/map_nav`.
+- A fleet order to a node ends within 0.10 m / 0.15 rad of it (SIM first).
+
+**Commands (Jetson; nothing here moves the robot):**
+```bash
+source /opt/ros/jazzy/setup.bash && source ~/linorobot2_ws/install/setup.bash
+cd ~/linorobot2_ws && colcon build --symlink-install --packages-up-to linorobot2_fleet_bridge
+python3 -m pytest src/linorobot2/linorobot2_fleet_bridge/test/test_namespace_launch.py -q
+# with the main navigation stack stopped (no parallel Nav2), robot bringup already running:
+ros2 launch linorobot2_fleet_bridge fleet.launch.py map:=$HOME/<map>.yaml start_hardware:=false
+ros2 topic info /map_nav -v
+```

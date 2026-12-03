@@ -2,7 +2,7 @@
 from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, GroupAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, OpaqueFunction, GroupAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -45,6 +45,15 @@ def start(context):
             launch_arguments={'map': str(map_path), 'params_file': raw_params,
                               'namespace': namespace,
                               'use_composition': 'False', 'use_sim_time': LaunchConfiguration('sim')}.items()),
+        # Republishes map as map_nav with the operator app's object boxes; the
+        # global costmap plans on map_nav, so without this no route can plan.
+        # A plain script ignores PushRosNamespace: pass the namespace itself.
+        ExecuteProcess(
+            cmd=['python3', str(Path(get_package_share_directory('linorobot2_navigation'))
+                                / 'scripts/object_boxes.py'),
+                 '--ros-args', '-r', f'__ns:=/{namespace}',
+                 '-p', ['use_sim_time:=', LaunchConfiguration('sim')]],
+            name='object_boxes', output='screen'),
         # Explicit nodes/remaps: do not run navigation_launch's direct cmd_vel_nav
         # connection between controller and smoother, or the authorization gate is bypassed.
         Node(package='nav2_planner', executable='planner_server', name='planner_server',

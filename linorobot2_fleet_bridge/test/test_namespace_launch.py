@@ -25,6 +25,7 @@ def test_parameter_root_applied_exactly_once(namespace):
         nav_data, bridge_data = nav_data[namespace], bridge_data[namespace]
     assert nav_data["controller_server"]["ros__parameters"]["controller_frequency"] == 10.0
     assert nav_data["local_costmap"]["local_costmap"]["ros__parameters"]["voxel_layer"]["scan"]["topic"] == "scan"
+    assert nav_data["global_costmap"]["global_costmap"]["ros__parameters"]["static_layer"]["map_topic"] == "map_nav"
     assert bridge_data["linorobot2_fleet_bridge"]["ros__parameters"]["commissioned"] is False
     assert bridge_data["linorobot2_fleet_bridge"]["ros__parameters"]["initial_pose_covariance_xy"] == 0.25
     assert bridge_data["linorobot2_fleet_bridge"]["ros__parameters"]["initial_pose_covariance_yaw"] == 0.0685
@@ -141,5 +142,7 @@ def test_bridge_can_be_supervised_without_changing_nav2_launch(tmp_path, monkeyp
     nodes = {perform_substitutions(context, normalize_to_list_of_substitutions(action.node_executable)): action
              for action in actions if isinstance(action, Node)}
     assert nodes["fleet_bridge"].condition.evaluate(context) == (enabled == "true")
+    from launch.actions import ExecuteProcess
+    assert any(isinstance(action, ExecuteProcess) for action in actions)  # object_boxes feeds map_nav
     for executable in ("planner_server", "controller_server", "velocity_smoother", "collision_monitor"):
         assert nodes[executable].condition is None
