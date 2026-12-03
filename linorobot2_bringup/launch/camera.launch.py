@@ -8,10 +8,10 @@
 #                       (the camera is on a USB 2 port: higher modes fail;
 #                       IMU/pointcloud off -- unused, and both cost CPU)
 #   base_footprint -> camera_link   static mount transform (cam_* args below)
-#   object_detector.py  YOLOX-nano -> /detections (pixels) and
+#   object_detector.py  YOLOX-s (TensorRT GPU) -> /detections (pixels) and
 #                       /detected_objects (+ /markers) in the map frame
 #
-# Model: ~/models/yolox_nano.onnx (see TESTING.md section 26 for the download).
+# Model: ~/models/yolox_s.onnx (see TESTING.md section 26 for the download).
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -28,8 +28,8 @@ def generate_launch_description():
     cam = '/camera/camera/'
     args = [
         ('model_path', PathJoinSubstitution(
-            [EnvironmentVariable('HOME'), 'models', 'yolox_nano.onnx']),
-         'YOLOX ONNX model (nano: ~140 ms/frame on the CPU)'),
+            [EnvironmentVariable('HOME'), 'models', 'yolox_s.onnx']),
+         'YOLOX ONNX model (s: 25 ms/frame TensorRT FP16; nano on CPU: ~130 ms)'),
         ('rate_hz', '8.0', 'Inference rate cap'),
         ('threads', '4', 'CPU threads for inference (Jetson has 6 cores)'),
         ('map_frame', 'map', 'Frame objects are tracked in (base_footprint to test without SLAM/AMCL)'),

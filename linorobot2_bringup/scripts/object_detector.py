@@ -17,9 +17,9 @@
 #
 # Inference rate is capped by `rate_hz` (default 8): the newest synced frame is
 # processed by a timer, older frames are dropped, so a slow model lowers the
-# rate instead of building a backlog. Backend: OpenCV DNN on the CPU (works on
-# a stock Jetson). If onnxruntime is installed it is preferred, with the
-# TensorRT/CUDA providers when JetPack provides them.
+# rate instead of building a backlog. Backend: TensorRT FP16 on the GPU when
+# the tensorrt Python bindings are installed (engine built once and cached
+# next to the .onnx), otherwise OpenCV DNN on the CPU.
 #
 # Self-check without ROS or a camera:
 #   python3 object_detector.py --selftest
@@ -104,26 +104,98 @@ def postprocess(raw, scale, conf_thresh, nms_thresh, img_w, img_h):
              float(score[i]), int(cls[i])) for i in idx]
 
 
+class TrtModel:
+    """TensorRT engine for a YOLOX ONNX model, FP16, on the Jetson GPU.
+
+    The engine is built from the ONNX file on first use (a few minutes on the
+    Orin Nano) and cached next to it as <model>.fp16.trt<version>.engine.
+    CUDA buffers are handled with ctypes against libcudart, so no pycuda /
+    cuda-python pip packages are needed."""
+
+    def __init__(self, onnx_path, log=print):
+        import ctypes
+        import glob
+        import os
+        import tensorrt as trt
+        libs = sorted(glob.glob('/usr/local/cuda*/targets/*/lib/libcudart.so*')) + ['libcudart.so']
+        self.rt = ctypes.CDLL(libs[0])
+        self.c = ctypes
+        logger = trt.Logger(trt.Logger.WARNING)
+        engine_path = f'{os.path.splitext(onnx_path)[0]}.fp16.trt{trt.__version__}.engine'
+        if not os.path.exists(engine_path):
+            log(f'building TensorRT engine {engine_path} (one-time, a few minutes)')
+            builder = trt.Builder(logger)
+            net = builder.create_network(0)
+            parser = trt.OnnxParser(net, logger)
+            with open(onnx_path, 'rb') as f:
+                if not parser.parse(f.read()):
+                    raise RuntimeError('ONNX parse failed: ' + '; '.join(
+                        str(parser.get_error(i)) for i in range(parser.num_errors)))
+            cfg = builder.create_builder_config()
+            cfg.set_flag(trt.BuilderFlag.FP16)
+            cfg.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 1 << 30)
+            plan = builder.build_serialized_network(net, cfg)
+            if plan is None:
+                raise RuntimeError('TensorRT engine build failed')
+            tmp = engine_path + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(plan)
+            os.replace(tmp, engine_path)
+        with open(engine_path, 'rb') as f:
+            self.engine = trt.Runtime(logger).deserialize_cuda_engine(f.read())
+        self.ctx = self.engine.create_execution_context()
+        self.stream = ctypes.c_void_p()
+        self.check(self.rt.cudaStreamCreate(ctypes.byref(self.stream)))
+        self.bufs = {}
+        for i in range(self.engine.num_io_tensors):
+            name = self.engine.get_tensor_name(i)
+            shape = tuple(self.engine.get_tensor_shape(name))
+            host = np.empty(shape, dtype=trt.nptype(self.engine.get_tensor_dtype(name)))
+            dev = ctypes.c_void_p()
+            self.check(self.rt.cudaMalloc(ctypes.byref(dev), ctypes.c_size_t(host.nbytes)))
+            self.ctx.set_tensor_address(name, dev.value)
+            is_in = self.engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
+            self.bufs[name] = (host, dev, is_in)
+        self.inp = next(n for n, b in self.bufs.items() if b[2])
+        self.out = next(n for n, b in self.bufs.items() if not b[2])
+        self.input_size = self.bufs[self.inp][0].shape[-1]
+        self.engine_path = engine_path
+
+    def check(self, err):
+        if err != 0:
+            raise RuntimeError(f'CUDA error {err}')
+
+    def __call__(self, blob):
+        c, rt = self.c, self.rt
+        host_in, dev_in, _ = self.bufs[self.inp]
+        host_out, dev_out, _ = self.bufs[self.out]
+        np.copyto(host_in, blob, casting='same_kind')
+        self.check(rt.cudaMemcpyAsync(dev_in, host_in.ctypes.data_as(c.c_void_p),
+                                      c.c_size_t(host_in.nbytes), 1, self.stream))
+        if not self.ctx.execute_async_v3(self.stream.value):
+            raise RuntimeError('TensorRT execute failed')
+        self.check(rt.cudaMemcpyAsync(host_out.ctypes.data_as(c.c_void_p), dev_out,
+                                      c.c_size_t(host_out.nbytes), 2, self.stream))
+        self.check(rt.cudaStreamSynchronize(self.stream))
+        return host_out.astype(np.float32)
+
+
 class Detector:
-    def __init__(self, model_path, input_size=416, backend='auto', threads=2):
+    """backend: 'auto' (TensorRT if installed, else OpenCV DNN on the CPU),
+    'tensorrt' (fail if missing) or 'opencv'."""
+
+    def __init__(self, model_path, input_size=416, backend='auto', threads=2, log=print):
         self.size = input_size
-        self.name = None
-        if backend in ('auto', 'onnxruntime'):
+        self.trt = None
+        if backend in ('auto', 'tensorrt'):
             try:
-                import onnxruntime as ort
-                avail = ort.get_available_providers()
-                prov = [p for p in ('TensorrtExecutionProvider',
-                                    'CUDAExecutionProvider') if p in avail]
-                opts = ort.SessionOptions()
-                opts.intra_op_num_threads = threads
-                self.sess = ort.InferenceSession(
-                    model_path, opts, providers=prov + ['CPUExecutionProvider'])
-                self.inp = self.sess.get_inputs()[0].name
-                self.name = 'onnxruntime ' + self.sess.get_providers()[0]
+                self.trt = TrtModel(model_path, log)
+                self.size = self.trt.input_size  # the model decides (416 nano/tiny, 640 s/m)
+                self.name = 'tensorrt fp16 gpu'
             except ImportError:
-                if backend == 'onnxruntime':
+                if backend == 'tensorrt':
                     raise
-        if self.name is None:
+        if self.trt is None:
             import cv2
             cv2.setNumThreads(threads)
             self.net = cv2.dnn.readNetFromONNX(model_path)
@@ -131,8 +203,8 @@ class Detector:
 
     def infer(self, bgr, conf_thresh=0.4, nms_thresh=0.45):
         blob, scale = letterbox(bgr, self.size)
-        if hasattr(self, 'sess'):
-            out = self.sess.run(None, {self.inp: blob})[0]
+        if self.trt is not None:
+            out = self.trt(blob)
         else:
             self.net.setInput(blob)
             out = self.net.forward()
@@ -324,7 +396,8 @@ def main():
 
             self.det = Detector(model, p('input_size', 416).value,
                                 p('backend', 'auto').value,
-                                p('threads', 4).value)
+                                p('threads', 4).value,
+                                log=self.get_logger().info)
             self.get_logger().info(f'model {model} on {self.det.name}, '
                                    f'{self.rate_hz:.0f} Hz cap')
 
