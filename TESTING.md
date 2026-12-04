@@ -858,3 +858,15 @@ Known limits: COCO classes only (doors and white panels read as
 `refrigerator`; restrict with the `classes` parameter); the D435i IMU does not
 start on USB 2 (unused). TensorRT/CUDA for the GPU path
 is installed as above.
+
+## 31. Modular control packages & wheels-up bench inputs (2026-12-03)
+
+**What changed.** Control modes are isolated as separate ROS 2 packages (see `CONTROL_MODES.md`):
+- `linorobot2_fleet_bridge` (`SAFE_FLEET`): adds `use_object_boxes:=false` (rewrites `map_topic` to `map` for isolated SIM environments without `object_boxes.py`).
+- `linorobot2_direct_control` (`UNSAFE_DIRECT`): standalone `rosbridge` (:9090) + `mode_guard` package publishing `/agv/control_mode` and aborting if `fleet_bridge` is active in the ROS graph.
+- `linorobot2_bench_inputs` (`UNSAFE_BENCH_ONLY`): standalone opt-in CLI `bench_inputs_publisher` requiring `--i-confirm-wheels-up-bench-test` to publish `battery_state` and `fleet/safety_state` during wheels-up bench communication tests only. Never auto-started; `bridge_node.cpp` safety gates remain unmodified.
+
+**Pass criteria.**
+- `python3 linorobot2_bench_inputs/linorobot2_bench_inputs/bench_inputs_publisher.py` without `--i-confirm-wheels-up-bench-test` exits with code 2 and refuses to publish.
+- `colcon build --packages-select linorobot2_direct_control linorobot2_bench_inputs` builds independently on ROS 2 Jazzy.
+- `pytest linorobot2_fleet_bridge/test/test_namespace_launch.py -q` passes both `use_object_boxes:=true` (default) and `use_object_boxes:=false`.

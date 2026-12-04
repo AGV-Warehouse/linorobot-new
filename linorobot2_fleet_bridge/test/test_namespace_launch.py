@@ -146,3 +146,19 @@ def test_bridge_can_be_supervised_without_changing_nav2_launch(tmp_path, monkeyp
     assert any(isinstance(action, ExecuteProcess) for action in actions)  # object_boxes feeds map_nav
     for executable in ("planner_server", "controller_server", "velocity_smoother", "collision_monitor"):
         assert nodes[executable].condition is None
+
+
+def test_use_object_boxes_false_rewrites_map_topic_and_skips_process(tmp_path, monkeypatch):
+    from launch.actions import ExecuteProcess
+    map_file = tmp_path / "map.yaml"
+    map_file.write_text("image: unused.pgm")
+    context = LaunchContext()
+    context.launch_configurations.update(map=str(map_file), namespace="lab_01",
+        bridge_config=str(PACKAGE / "config/bridge.yaml"), start_hardware="false",
+        use_object_boxes="false", sim="true")
+    monkeypatch.setattr(module, "get_package_share_directory", lambda name: str(PACKAGE))
+    actions = module.start(context)[0].get_sub_entities()
+    assert not any(isinstance(action, ExecuteProcess) for action in actions)
+    _, nav, _ = module.parameter_files(PACKAGE, "lab_01", str(PACKAGE / "config/bridge.yaml"), use_object_boxes=False)
+    nav_data = yaml.safe_load(Path(nav.perform(context)).read_text())["lab_01"]
+    assert nav_data["global_costmap"]["global_costmap"]["ros__parameters"]["static_layer"]["map_topic"] == "map"

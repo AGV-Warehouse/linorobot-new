@@ -10,11 +10,14 @@ from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from nav2_common.launch import RewrittenYaml
 
 
-def parameter_files(package, namespace, bridge_config, nav_config=None):
+def parameter_files(package, namespace, bridge_config, nav_config=None, use_object_boxes=True):
     """Localization applies its own root; explicit fleet nodes need one here."""
+    rewrites = {'default_nav_to_pose_bt_xml': str(package / 'config/fleet_navigate.xml')}
+    if not use_object_boxes:
+        rewrites['map_topic'] = 'map'
     raw_params = RewrittenYaml(
         source_file=nav_config if nav_config is not None else str(package / 'config/fleet_navigation.yaml'),
-        param_rewrites={'default_nav_to_pose_bt_xml': str(package / 'config/fleet_navigate.xml')},
+        param_rewrites=rewrites,
         convert_types=True)
     params = RewrittenYaml(source_file=raw_params, root_key=namespace,
                            param_rewrites={}, convert_types=True)
@@ -30,30 +33,37 @@ def start(context):
     if not map_path.is_file():
         raise RuntimeError('map:= must point to a real map-server YAML file')
     namespace = LaunchConfiguration('namespace').perform(context).strip('/')
+    use_object_boxes = LaunchConfiguration('use_object_boxes', default='true').perform(context).lower() in ('true', '1')
     raw_params, params, bridge_params = parameter_files(
         package, namespace, LaunchConfiguration('bridge_config'),
-        LaunchConfiguration('nav_params_file', default=str(package / 'config/fleet_navigation.yaml')))
+        LaunchConfiguration('nav_params_file', default=str(package / 'config/fleet_navigation.yaml')),
+        use_object_boxes=use_object_boxes)
     actions = []
     if LaunchConfiguration('start_hardware').perform(context).lower() in ('true', '1'):
         base = Path(get_package_share_directory('linorobot2_bringup'))
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(base / 'launch/robot.launch.py')),
             launch_arguments={'slam': 'false', 'map_viewer': 'false'}.items()))
-    actions += [
+    actions.append(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(nav / 'launch/localization_launch.py')),
             launch_arguments={'map': str(map_path), 'params_file': raw_params,
                               'namespace': namespace,
                               'use_composition': 'False', 'use_sim_time': LaunchConfiguration('sim')}.items()),
+    )
+    if use_object_boxes:
         # Republishes map as map_nav with the operator app's object boxes; the
         # global costmap plans on map_nav, so without this no route can plan.
         # A plain script ignores PushRosNamespace: pass the namespace itself.
-        ExecuteProcess(
-            cmd=['python3', str(Path(get_package_share_directory('linorobot2_navigation'))
-                                / 'scripts/object_boxes.py'),
-                 '--ros-args', '-r', f'__ns:=/{namespace}',
-                 '-p', ['use_sim_time:=', LaunchConfiguration('sim')]],
-            name='object_boxes', output='screen'),
+        actions.append(
+            ExecuteProcess(
+                cmd=['python3', str(Path(get_package_share_directory('linorobot2_navigation'))
+                                    / 'scripts/object_boxes.py'),
+                     '--ros-args', '-r', f'__ns:=/{namespace}',
+                     '-p', ['use_sim_time:=', LaunchConfiguration('sim')]],
+                name='object_boxes', output='screen'),
+        )
+    actions += [
         # Explicit nodes/remaps: do not run navigation_launch's direct cmd_vel_nav
         # connection between controller and smoother, or the authorization gate is bypassed.
         Node(package='nav2_planner', executable='planner_server', name='planner_server',
@@ -92,6 +102,8 @@ def generate_launch_description():
         DeclareLaunchArgument('start_bridge', default_value='true',
                               description='Start Bridge; false allows an explicitly supervised independent Bridge process'),
         DeclareLaunchArgument('start_hardware', default_value='false'),
+        DeclareLaunchArgument('use_object_boxes', default_value='true',
+                              description='Launch object_boxes (/map_nav) for real robot; false uses /map (e.g. isolated SIM)'),
         DeclareLaunchArgument('sim', default_value='false'),
         OpaqueFunction(function=start),
     ])
