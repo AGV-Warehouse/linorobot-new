@@ -776,3 +776,85 @@ python3 -m pytest src/linorobot2/linorobot2_fleet_bridge/test/test_namespace_lau
 ros2 launch linorobot2_fleet_bridge fleet.launch.py map:=$HOME/<map>.yaml start_hardware:=false
 ros2 topic info /map_nav -v
 ```
+
+## 30. D435i object detection, located in the map
+
+What changed: `linorobot2_bringup/launch/camera.launch.py` starts the D435i
+(color + depth aligned to color, 640x480 @ 15 fps requested, IMU and
+pointcloud off), a static `base_footprint -> camera_link` mount transform
+(`cam_x/y/z/yaw/pitch` args, **defaults are placeholders until the mount is
+measured**) and `scripts/object_detector.py`. The detector runs YOLOX-s
+(COCO 80 classes, Apache-2.0) with TensorRT FP16 on the GPU (OpenCV DNN on
+the CPU if TensorRT is missing), takes the median
+aligned depth in the middle of each box, deprojects it and transforms it into
+`map` through TF (so it works under slam_toolbox or AMCL), then merges repeated
+sightings into tracked objects. Outputs: `/detections`
+(`vision_msgs/Detection2DArray`, pixels + camera-frame position),
+`/detected_objects` (`Detection3DArray`, map frame, confirmed after 3 sightings,
+forgotten after 30 s unseen), `/detected_objects/markers` (RViz) and, with
+`debug_image:=true`, `/detections/image`. It is NOT started by `robot.launch.py`
+or at boot, and it does not feed Nav2 (the lidar costmaps already see obstacles).
+
+Model (once): `mkdir -p ~/models && curl -L -o ~/models/yolox_s.onnx
+https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx`
+(sha256 `c5c2d13e...8063`; nano/tiny/m are the same URL with their names).
+
+GPU (once, installed 2026-12-03): TensorRT 10.16 + CUDA 13.2 runtime, pinned so
+apt does not pick TensorRT 11 (built for CUDA 13.4, no matching runtime here),
+and NOT `nvidia-jetpack`, whose nvidia-opencv conflicts with ROS's OpenCV:
+```bash
+V=10.16.2.10-1+cuda13.2
+sudo apt-get install -y python3-libnvinfer=$V libnvinfer10=$V libnvinfer-plugin10=$V \
+  libnvinfer-vc-plugin10=$V libnvonnxparsers10=$V libnvinfer-bin=$V cuda-cudart-13-2
+```
+The detector uses TensorRT automatically when `import tensorrt` works (else
+OpenCV DNN on the CPU). First start per model builds an FP16 engine, cached as
+`~/models/<model>.fp16.trt<version>.engine`: ~8 min for nano/s on the loaded
+Jetson; the node publishes nothing until it is done. Delete the `.engine` after
+a TensorRT upgrade (the version is in the name, so a stale one is just unused).
+
+```bash
+python3 linorobot2_bringup/scripts/object_detector.py --selftest            # PASS
+python3 linorobot2_bringup/scripts/object_detector.py --bench ~/models/yolox_nano.onnx some.jpg
+ros2 launch linorobot2_bringup camera.launch.py                              # needs map TF
+ros2 launch linorobot2_bringup camera.launch.py map_frame:=base_footprint    # no SLAM/AMCL
+```
+
+Pass criteria: the detector logs `tensorrt fp16 gpu` and every 30 s a rate of
+5-8 Hz; `ros2 topic echo /detected_objects` lists objects whose positions match
+reality (tape-measure one object: within ~0.2 m at 2 m once the mount TF is
+measured); an object stays put in RViz (`map` fixed frame) while the robot turns.
+
+Run on the robot 2026-12-03 (camera on a USB 2 port, robot stationary, no
+`map`/`odom` TF because `/odom/unfiltered` was down): selftest PASS; YOLOX
+reference image bench 112 ms (dog/bicycle/car found); camera delivered ~9-11
+fps; detector 5.8 Hz at 106 ms/inference, ~2.2 cores (`threads:=4`); in
+`base_footprint` a door 1.6-2 m ahead-right was placed correctly but classed
+`refrigerator` (COCO has no door) and split into two tracks. Not yet checked:
+the `map` frame, a measured mount TF, accuracy with a tape measure.
+
+Re-run 2026-12-03 after the Nucleo replug (odom 42 Hz, AMCL and Nav2
+active): the first version never got a `map` TF (`extrapolation into the
+future`: EKF odom TF lags the camera ~50-100 ms and the TF listener cannot
+receive while the single-threaded node blocks). Fixed by falling back to the
+newest transform within `max_tf_age` (0.3 s); warnings dropped to one per
+~30 s. With Nav2 running the detector does 3.3-3.9 Hz (131-137 ms/inference),
+below the 5-8 Hz target. Nothing detectable was in view, so map-frame
+positions are still unverified.
+
+GPU run 2026-12-03 (TensorRT 10.16 FP16, Nav2 + AMCL running, robot
+stationary at map (-1.38, 0.27), yaw ~1 deg). Bench on the folding-stool frame:
+nano 14.7 ms (stool missed, as on CPU), **s 25 ms, `chair` 0.92**, m 36 ms,
+`chair` 0.95; s chosen as the default. Live with s: 6.1-6.6 Hz at the 8 Hz cap
+(camera ~10 fps on USB 2), 35-37 ms/inference, detector ~27% of one core (was
+~225% on CPU). Stool seen at 1.24 m ahead, 0.23 m right -> tracked in `map` at
+(0.12, 0.08); expected from the robot pose + placeholder cam_x 0.25:
+(0.11, 0.04). A person walking in view was tracked (split into two tracks while
+moving); the door is still a `refrigerator`; one-frame junk (cat, dog,
+sports ball) never reached min_hits. Still open: measured mount TF, tape-measure
+accuracy, objects staying put while the robot turns.
+
+Known limits: COCO classes only (doors and white panels read as
+`refrigerator`; restrict with the `classes` parameter); the D435i IMU does not
+start on USB 2 (unused). TensorRT/CUDA for the GPU path
+is installed as above.

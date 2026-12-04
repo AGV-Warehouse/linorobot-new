@@ -13,4 +13,10 @@ install(
   DESTINATION share/${PROJECT_NAME}/scripts
 )
 
+# Launched as a ROS executable (Node(package=..., executable=...)).
+install(
+  PROGRAMS scripts/object_detector.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_package()

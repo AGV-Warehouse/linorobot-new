@@ -97,6 +97,15 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   return inside it (robot-mounted part not yet masked, or a real wall)
   zeroes ALL cmd_vel — see TROUBLESHOOTING.md.
 
+## Camera (Intel RealSense D435i)
+
+- USB, serial 242222072027, firmware 5.17.0.10. As of 2026-12-03 it enumerates
+  at USB 2 speed (through a hub, port 1-2.4): color/depth deliver ~9-11 fps at
+  640x480 and the IMU (HID) fails to start. A direct USB 3 port with a USB 3
+  cable fixes both.
+- Mount offset (`base_footprint -> camera_link`) is NOT measured yet;
+  `camera.launch.py` defaults (x 0.25, z 0.30) are placeholders.
+
 ## Flashing
 
 - Teensy: `cd firmware && pio run -e teensy41 -t upload`. First attempt

@@ -141,6 +141,12 @@ Each of these cost real time; check them first next time.
   power-cycling the MCU alone does not re-enumerate `/dev/ttyACM0`.
   Read-only probe used:
   `~/.platformio/packages/tool-openocd/bin/openocd -s ~/.platformio/packages/tool-openocd/openocd/scripts -f interface/stlink.cfg -f target/stm32h7x.cfg -c init -c "mdw 0xE000EDF0" -c shutdown`
+  **Recurred 2026-12-03 right after a reboot** (agv-bringup autostart):
+  one agent on `/dev/ttyACM0` since boot, no Nucleo node, 0 publishers on
+  `/odom/unfiltered`, `agv-navigation` stuck at `waiting for
+  /odom/unfiltered`; 3.27 V, no faults, PC samples (`mdw 0xE000101C`,
+  resolved with `arm-none-eabi-addr2line -f -e .pio/build/nucleo_h753zi/firmware.elf`)
+  in `loop()` / `Uart::read()`. So it can wedge at boot, not only after a flash.
 - **Nav2 navigation never activates** (`Failed to activate local_costmap
   because transform from base_footprint to odom did not become available`,
   `Aborting bringup`): navigation was started while the base had no odom.

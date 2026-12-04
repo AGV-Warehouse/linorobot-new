@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+# Object detector: D435i color + aligned depth -> objects located in the map.
+#
+# Runs a YOLOX ONNX model (COCO's 80 classes, Apache-2.0) on the RealSense
+# color image, reads the aligned depth inside each box, deprojects that to a
+# 3D point in the camera optical frame, and transforms it into the SLAM/AMCL
+# `map` frame through TF. A small tracker merges repeated sightings, so a chair
+# seen in 20 frames becomes ONE object with a stable map position.
+#
+#   /camera/camera/color/image_raw                 sensor_msgs/Image        in
+#   /camera/camera/aligned_depth_to_color/image_raw sensor_msgs/Image       in (16UC1, mm)
+#   /camera/camera/color/camera_info               sensor_msgs/CameraInfo   in
+#   /detections         vision_msgs/Detection2DArray  out  per-frame, pixels
+#   /detected_objects   vision_msgs/Detection3DArray  out  tracked, map frame
+#   /detected_objects/markers visualization_msgs/MarkerArray out  RViz
+#   /detections/image   sensor_msgs/Image             out  only if publish_debug_image
+#
+# Inference rate is capped by `rate_hz` (default 8): the newest synced frame is
+# processed by a timer, older frames are dropped, so a slow model lowers the
+# rate instead of building a backlog. Backend: TensorRT FP16 on the GPU when
+# the tensorrt Python bindings are installed (engine built once and cached
+# next to the .onnx), otherwise OpenCV DNN on the CPU.
+#
+# Self-check without ROS or a camera:
+#   python3 object_detector.py --selftest
+#   python3 object_detector.py --bench <model.onnx> [image.jpg]
+
+import math
+import sys
+import time
+
+import numpy as np
+
+COCO_CLASSES = (
+    'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train',
+    'truck', 'boat', 'traffic light', 'fire hydrant', 'stop sign',
+    'parking meter', 'bench', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow',
+    'elephant', 'bear', 'zebra', 'giraffe', 'backpack', 'umbrella', 'handbag',
+    'tie', 'suitcase', 'frisbee', 'skis', 'snowboard', 'sports ball', 'kite',
+    'baseball bat', 'baseball glove', 'skateboard', 'surfboard',
+    'tennis racket', 'bottle', 'wine glass', 'cup', 'fork', 'knife', 'spoon',
+    'bowl', 'banana', 'apple', 'sandwich', 'orange', 'broccoli', 'carrot',
+    'hot dog', 'pizza', 'donut', 'cake', 'chair', 'couch', 'potted plant',
+    'bed', 'dining table', 'toilet', 'tv', 'laptop', 'mouse', 'remote',
+    'keyboard', 'cell phone', 'microwave', 'oven', 'toaster', 'sink',
+    'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear',
+    'hair drier', 'toothbrush',
+)
+
+
+# ----------------------------------------------------------------- model ---
+
+def letterbox(img, size):
+    """YOLOX preprocessing: resize keeping aspect, pad bottom/right with 114.
+    Returns (1x3xHxW float32 blob, scale)."""
+    import cv2
+    h, w = img.shape[:2]
+    r = min(size / h, size / w)
+    padded = np.full((size, size, 3), 114, dtype=np.uint8)
+    nh, nw = int(round(h * r)), int(round(w * r))
+    padded[:nh, :nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    blob = padded.transpose(2, 0, 1)[None].astype(np.float32)
+    return np.ascontiguousarray(blob), r
+
+
+def yolox_decode(out, size, strides=(8, 16, 32)):
+    """The released YOLOX ONNX models output raw grid offsets; turn them into
+    (cx, cy, w, h) in input pixels. out: (N, 85)."""
+    grids, expanded = [], []
+    for s in strides:
+        n = size // s
+        xv, yv = np.meshgrid(np.arange(n), np.arange(n))
+        grids.append(np.stack((xv, yv), 2).reshape(-1, 2))
+        expanded.append(np.full((n * n, 1), s))
+    grids = np.concatenate(grids).astype(np.float32)
+    expanded = np.concatenate(expanded).astype(np.float32)
+    out = out.copy()
+    out[:, :2] = (out[:, :2] + grids) * expanded
+    out[:, 2:4] = np.exp(out[:, 2:4]) * expanded
+    return out
+
+
+def postprocess(raw, scale, conf_thresh, nms_thresh, img_w, img_h):
+    """raw: decoded (N, 85). Returns list of (x0, y0, x1, y1, score, class_id)
+    in original image pixels, after per-class NMS."""
+    import cv2
+    scores_all = raw[:, 4:5] * raw[:, 5:]
+    cls = scores_all.argmax(1)
+    score = scores_all[np.arange(len(cls)), cls]
+    keep = score >= conf_thresh
+    if not keep.any():
+        return []
+    b, score, cls = raw[keep, :4] / scale, score[keep], cls[keep]
+    x0 = np.clip(b[:, 0] - b[:, 2] / 2, 0, img_w - 1)
+    y0 = np.clip(b[:, 1] - b[:, 3] / 2, 0, img_h - 1)
+    x1 = np.clip(b[:, 0] + b[:, 2] / 2, 0, img_w - 1)
+    y1 = np.clip(b[:, 1] + b[:, 3] / 2, 0, img_h - 1)
+    # Class-aware NMS: offset boxes per class so different classes never merge.
+    off = cls.astype(np.float32) * 4096.0
+    rects = np.stack([x0 + off, y0, x1 - x0, y1 - y0], 1).tolist()
+    idx = cv2.dnn.NMSBoxes(rects, score.tolist(), conf_thresh, nms_thresh)
+    idx = np.array(idx).reshape(-1)
+    return [(float(x0[i]), float(y0[i]), float(x1[i]), float(y1[i]),
+             float(score[i]), int(cls[i])) for i in idx]
+
+
+class TrtModel:
+    """TensorRT engine for a YOLOX ONNX model, FP16, on the Jetson GPU.
+
+    The engine is built from the ONNX file on first use (a few minutes on the
+    Orin Nano) and cached next to it as <model>.fp16.trt<version>.engine.
+    CUDA buffers are handled with ctypes against libcudart, so no pycuda /
+    cuda-python pip packages are needed."""
+
+    def __init__(self, onnx_path, log=print):
+        import ctypes
+        import glob
+        import os
+        import tensorrt as trt
+        libs = sorted(glob.glob('/usr/local/cuda*/targets/*/lib/libcudart.so*')) + ['libcudart.so']
+        self.rt = ctypes.CDLL(libs[0])
+        self.c = ctypes
+        logger = trt.Logger(trt.Logger.WARNING)
+        engine_path = f'{os.path.splitext(onnx_path)[0]}.fp16.trt{trt.__version__}.engine'
+        if not os.path.exists(engine_path):
+            log(f'building TensorRT engine {engine_path} (one-time, a few minutes)')
+            builder = trt.Builder(logger)
+            net = builder.create_network(0)
+            parser = trt.OnnxParser(net, logger)
+            with open(onnx_path, 'rb') as f:
+                if not parser.parse(f.read()):
+                    raise RuntimeError('ONNX parse failed: ' + '; '.join(
+                        str(parser.get_error(i)) for i in range(parser.num_errors)))
+            cfg = builder.create_builder_config()
+            cfg.set_flag(trt.BuilderFlag.FP16)
+            cfg.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 1 << 30)
+            plan = builder.build_serialized_network(net, cfg)
+            if plan is None:
+                raise RuntimeError('TensorRT engine build failed')
+            tmp = engine_path + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(plan)
+            os.replace(tmp, engine_path)
+        with open(engine_path, 'rb') as f:
+            self.engine = trt.Runtime(logger).deserialize_cuda_engine(f.read())
+        self.ctx = self.engine.create_execution_context()
+        self.stream = ctypes.c_void_p()
+        self.check(self.rt.cudaStreamCreate(ctypes.byref(self.stream)))
+        self.bufs = {}
+        for i in range(self.engine.num_io_tensors):
+            name = self.engine.get_tensor_name(i)
+            shape = tuple(self.engine.get_tensor_shape(name))
+            host = np.empty(shape, dtype=trt.nptype(self.engine.get_tensor_dtype(name)))
+            dev = ctypes.c_void_p()
+            self.check(self.rt.cudaMalloc(ctypes.byref(dev), ctypes.c_size_t(host.nbytes)))
+            self.ctx.set_tensor_address(name, dev.value)
+            is_in = self.engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
+            self.bufs[name] = (host, dev, is_in)
+        self.inp = next(n for n, b in self.bufs.items() if b[2])
+        self.out = next(n for n, b in self.bufs.items() if not b[2])
+        self.input_size = self.bufs[self.inp][0].shape[-1]
+        self.engine_path = engine_path
+
+    def check(self, err):
+        if err != 0:
+            raise RuntimeError(f'CUDA error {err}')
+
+    def __call__(self, blob):
+        c, rt = self.c, self.rt
+        host_in, dev_in, _ = self.bufs[self.inp]
+        host_out, dev_out, _ = self.bufs[self.out]
+        np.copyto(host_in, blob, casting='same_kind')
+        self.check(rt.cudaMemcpyAsync(dev_in, host_in.ctypes.data_as(c.c_void_p),
+                                      c.c_size_t(host_in.nbytes), 1, self.stream))
+        if not self.ctx.execute_async_v3(self.stream.value):
+            raise RuntimeError('TensorRT execute failed')
+        self.check(rt.cudaMemcpyAsync(host_out.ctypes.data_as(c.c_void_p), dev_out,
+                                      c.c_size_t(host_out.nbytes), 2, self.stream))
+        self.check(rt.cudaStreamSynchronize(self.stream))
+        return host_out.astype(np.float32)
+
+
+class Detector:
+    """backend: 'auto' (TensorRT if installed, else OpenCV DNN on the CPU),
+    'tensorrt' (fail if missing) or 'opencv'."""
+
+    def __init__(self, model_path, input_size=416, backend='auto', threads=2, log=print):
+        self.size = input_size
+        self.trt = None
+        if backend in ('auto', 'tensorrt'):
+            try:
+                self.trt = TrtModel(model_path, log)
+                self.size = self.trt.input_size  # the model decides (416 nano/tiny, 640 s/m)
+                self.name = 'tensorrt fp16 gpu'
+            except ImportError:
+                if backend == 'tensorrt':
+                    raise
+        if self.trt is None:
+            import cv2
+            cv2.setNumThreads(threads)
+            self.net = cv2.dnn.readNetFromONNX(model_path)
+            self.name = 'opencv-dnn cpu'
+
+    def infer(self, bgr, conf_thresh=0.4, nms_thresh=0.45):
+        blob, scale = letterbox(bgr, self.size)
+        if self.trt is not None:
+            out = self.trt(blob)
+        else:
+            self.net.setInput(blob)
+            out = self.net.forward()
+        raw = yolox_decode(out.reshape(-1, out.shape[-1]), self.size)
+        h, w = bgr.shape[:2]
+        return postprocess(raw, scale, conf_thresh, nms_thresh, w, h)
+
+
+# ----------------------------------------------------------- 3D geometry ---
+
+def box_depth(depth_m, box, shrink=0.5, min_valid=0.15, max_range=6.0):
+    """Robust depth of a detection: median of valid pixels in the central
+    `shrink` fraction of the box (edges are mostly background). Returns
+    metres, or None if too few valid pixels (glass, out of range, too close).
+    depth_m: float32 metres, 0 = invalid."""
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    hw, hh = (x1 - x0) * shrink / 2, (y1 - y0) * shrink / 2
+    h, w = depth_m.shape
+    r0, r1 = max(0, int(cy - hh)), min(h, int(cy + hh) + 1)
+    c0, c1 = max(0, int(cx - hw)), min(w, int(cx + hw) + 1)
+    patch = depth_m[r0:r1, c0:c1]
+    valid = patch[(patch > 0.1) & (patch < max_range)]
+    if valid.size < max(10, min_valid * patch.size):
+        return None
+    return float(np.median(valid))
+
+
+def deproject(u, v, z, fx, fy, cx, cy):
+    """Pixel + depth -> point in the camera OPTICAL frame (x right, y down,
+    z forward). Aligned depth uses the color intrinsics, no distortion
+    (the D435i color stream reports an ~identity Brown-Conrady model)."""
+    return ((u - cx) * z / fx, (v - cy) * z / fy, z)
+
+
+def quat_rotate(q, p):
+    """Rotate point p by quaternion q = (x, y, z, w)."""
+    x, y, z, w = q
+    px, py, pz = p
+    # t = 2 * cross(q.xyz, p)
+    tx = 2 * (y * pz - z * py)
+    ty = 2 * (z * px - x * pz)
+    tz = 2 * (x * py - y * px)
+    return (px + w * tx + (y * tz - z * ty),
+            py + w * ty + (z * tx - x * tz),
+            pz + w * tz + (x * ty - y * tx))
+
+
+# --------------------------------------------------------------- tracker ---
+
+class Tracker:
+    """Merges detections of the same class within `gate` metres into one
+    map-frame object. An object is CONFIRMED after `min_hits` sightings and
+    dropped after `forget_s` seconds without one. Positions are an EMA, so a
+    noisy depth reading moves the object a little, not all the way."""
+
+    def __init__(self, gate=0.6, min_hits=3, forget_s=30.0, alpha=0.3):
+        self.gate, self.min_hits = gate, min_hits
+        self.forget_s, self.alpha = forget_s, alpha
+        self.objects = []  # dicts: id, cls, x, y, z, size, score, hits, seen
+        self.next_id = 1
+
+    def update(self, dets, now):
+        """dets: list of (cls, x, y, z, size, score) in the map frame."""
+        used = set()
+        for cls, x, y, z, size, score in sorted(dets, key=lambda d: -d[5]):
+            best, best_d = None, self.gate
+            for o in self.objects:
+                if o['cls'] != cls or o['id'] in used:
+                    continue
+                d = math.hypot(o['x'] - x, o['y'] - y)
+                if d < best_d:
+                    best, best_d = o, d
+            if best is None:
+                best = {'id': self.next_id, 'cls': cls, 'x': x, 'y': y, 'z': z,
+                        'size': size, 'score': score, 'hits': 0}
+                self.next_id += 1
+                self.objects.append(best)
+            else:
+                a = self.alpha
+                for k, val in (('x', x), ('y', y), ('z', z)):
+                    best[k] += a * (val - best[k])
+                best['size'] = tuple(s + a * (n - s) for s, n in zip(best['size'], size))
+                best['score'] = max(score, best['score'] * 0.95)
+            best['hits'] += 1
+            best['seen'] = now
+            used.add(best['id'])
+        self.objects = [o for o in self.objects if now - o['seen'] <= self.forget_s]
+
+    def confirmed(self):
+        return [o for o in self.objects if o['hits'] >= self.min_hits]
+
+
+# ------------------------------------------------------------ self-check ---
+
+def selftest():
+    # decode: a raw zero offset in the first stride-8 cell is centred at (0,0)
+    raw = np.zeros((1, 85), np.float32)
+    dec = yolox_decode(np.zeros((3549, 85), np.float32), 416)
+    assert dec.shape == (3549, 85) and dec[0, 0] == 0 and dec[0, 2] == 8, dec[0, :4]
+    assert dec[52 * 52, 2] == 16 and dec[-1, 0] == 12 * 32  # last cell of stride 32
+    # postprocess: one confident box survives, duplicate suppressed,
+    # different class at the same spot kept
+    raw = np.zeros((3, 85), np.float32)
+    raw[:, :4] = [100, 100, 40, 40]
+    raw[:, 4] = 1.0
+    raw[0, 5 + 56] = 0.9    # chair
+    raw[1, 5 + 56] = 0.8    # duplicate chair
+    raw[2, 5 + 0] = 0.7     # person
+    dets = postprocess(raw, 0.5, 0.4, 0.45, 640, 480)
+    assert sorted(d[5] for d in dets) == [0, 56], dets
+    chair = [d for d in dets if d[5] == 56][0]
+    assert abs(chair[0] - 160) < 1e-3 and abs(chair[2] - 240) < 1e-3, chair  # / scale
+    # depth: median of the centre, ignores invalid zeros and background
+    depth = np.zeros((100, 100), np.float32)
+    depth[40:60, 40:60] = 2.0
+    assert box_depth(depth, (30, 30, 70, 70)) == 2.0
+    assert box_depth(np.zeros((100, 100), np.float32), (30, 30, 70, 70)) is None
+    # deproject: principal point maps straight ahead
+    assert deproject(320, 240, 2.0, 600, 600, 320, 240) == (0.0, 0.0, 2.0)
+    # quaternion: 90 deg about z maps x -> y
+    s = math.sqrt(0.5)
+    p = quat_rotate((0, 0, s, s), (1, 0, 0))
+    assert abs(p[0]) < 1e-9 and abs(p[1] - 1) < 1e-9, p
+    # tracker: repeated sightings merge, confirm after min_hits, then expire
+    t = Tracker(min_hits=3, forget_s=5.0)
+    for i in range(3):
+        t.update([('chair', 1.0 + 0.05 * i, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], i)
+        assert len(t.objects) == 1
+    assert len(t.confirmed()) == 1 and 1.0 < t.objects[0]['x'] < 1.1
+    t.update([('chair', 3.0, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], 3)  # far: new one
+    assert len(t.objects) == 2 and len(t.confirmed()) == 1
+    t.update([], 20)
+    assert t.objects == []
+    print('object_detector selftest: PASS')
+
+
+def bench(model_path, image_path=None):
+    import cv2
+    img = cv2.imread(image_path) if image_path else \
+        np.random.randint(0, 255, (480, 640, 3), np.uint8)
+    det = Detector(model_path)
+    det.infer(img)  # warm-up
+    n, t0 = 20, time.perf_counter()
+    for _ in range(n):
+        dets = det.infer(img)
+    dt = (time.perf_counter() - t0) / n
+    print(f'{det.name}: {dt * 1000:.1f} ms/frame ({1 / dt:.1f} Hz)')
+    for x0, y0, x1, y1, s, c in dets:
+        print(f'  {COCO_CLASSES[c]:12s} {s:.2f}  [{x0:.0f} {y0:.0f} {x1:.0f} {y1:.0f}]')
+
+
+# ------------------------------------------------------------------ node ---
+
+def main():
+    import cv2
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.duration import Duration
+    from rclpy.time import Time
+    import message_filters
+    from cv_bridge import CvBridge
+    from sensor_msgs.msg import CameraInfo, Image
+    from geometry_msgs.msg import Pose
+    from vision_msgs.msg import (BoundingBox3D, Detection2D, Detection2DArray,
+                                 Detection3D, Detection3DArray,
+                                 ObjectHypothesisWithPose)
+    from visualization_msgs.msg import Marker, MarkerArray
+    import tf2_ros
+
+    class ObjectDetector(Node):
+        def __init__(self):
+            super().__init__('object_detector')
+            p = self.declare_parameter
+            model = p('model_path', '').value
+            self.rate_hz = p('rate_hz', 8.0).value
+            self.conf = p('confidence', 0.45).value
+            self.nms = p('nms', 0.45).value
+            self.map_frame = p('map_frame', 'map').value
+            self.max_range = p('max_range', 5.0).value
+            self.debug_image = p('publish_debug_image', False).value
+            self.max_tf_age = p('max_tf_age', 0.3).value  # s, see lookup()
+            classes = p('classes', ['']).value  # [''] = all COCO classes
+            self.classes = {c for c in classes if c}
+            self.tracker = Tracker(gate=p('track_gate', 0.6).value,
+                                   min_hits=p('min_hits', 3).value,
+                                   forget_s=p('forget_s', 30.0).value)
+
+            self.det = Detector(model, p('input_size', 416).value,
+                                p('backend', 'auto').value,
+                                p('threads', 4).value,
+                                log=self.get_logger().info)
+            self.get_logger().info(f'model {model} on {self.det.name}, '
+                                   f'{self.rate_hz:.0f} Hz cap')
+
+            self.bridge = CvBridge()
+            self.tf_buf = tf2_ros.Buffer(cache_time=Duration(seconds=10))
+            self.tf_listener = tf2_ros.TransformListener(self.tf_buf, self)
+            self.latest = None
+            self.info = None
+            self.last_stamp = None
+            self.stats = [0, 0.0, time.monotonic()]  # frames, infer s, t0
+
+            self.pub2d = self.create_publisher(Detection2DArray, 'detections', 10)
+            self.pub3d = self.create_publisher(Detection3DArray, 'detected_objects', 10)
+            self.pubm = self.create_publisher(MarkerArray, 'detected_objects/markers', 10)
+            self.pubimg = self.create_publisher(Image, 'detections/image', 2) \
+                if self.debug_image else None
+
+            self.create_subscription(CameraInfo, 'camera_info', self.on_info,
+                                     qos_profile_sensor_data)
+            color = message_filters.Subscriber(self, Image, 'color',
+                                               qos_profile=qos_profile_sensor_data)
+            depth = message_filters.Subscriber(self, Image, 'depth',
+                                               qos_profile=qos_profile_sensor_data)
+            sync = message_filters.ApproximateTimeSynchronizer(
+                [color, depth], queue_size=4, slop=p('sync_slop', 0.08).value)
+            sync.registerCallback(self.on_frames)
+            self.create_timer(1.0 / self.rate_hz, self.step)
+
+        def on_info(self, msg):
+            self.info = msg
+
+        def on_frames(self, color, depth):
+            self.latest = (color, depth)  # the timer takes the newest only
+
+        def step(self):
+            if self.latest is None or self.info is None:
+                return
+            color, depth = self.latest
+            self.latest = None
+            stamp = Time.from_msg(color.header.stamp)
+            bgr = self.bridge.imgmsg_to_cv2(color, 'bgr8')
+            d = self.bridge.imgmsg_to_cv2(depth, 'passthrough')
+            depth_m = d.astype(np.float32) * (0.001 if d.dtype == np.uint16 else 1.0)
+
+            t0 = time.perf_counter()
+            dets = self.det.infer(bgr, self.conf, self.nms)
+            self.stats[0] += 1
+            self.stats[1] += time.perf_counter() - t0
+            if self.classes:
+                dets = [x for x in dets if COCO_CLASSES[x[5]] in self.classes]
+
+            k = self.info.k
+            fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+            tf = self.lookup(color.header.frame_id, stamp)
+
+            arr2d = Detection2DArray(header=color.header)
+            in_map = []
+            for x0, y0, x1, y1, score, c in dets:
+                name = COCO_CLASSES[c]
+                d2 = Detection2D(header=color.header)
+                d2.bbox.center.position.x = (x0 + x1) / 2
+                d2.bbox.center.position.y = (y0 + y1) / 2
+                d2.bbox.size_x, d2.bbox.size_y = x1 - x0, y1 - y0
+                hyp = ObjectHypothesisWithPose()
+                hyp.hypothesis.class_id, hyp.hypothesis.score = name, score
+                z = box_depth(depth_m, (x0, y0, x1, y1), max_range=self.max_range)
+                if z is not None:
+                    pc = deproject((x0 + x1) / 2, (y0 + y1) / 2, z, fx, fy, cx, cy)
+                    hyp.pose.pose.position.x, hyp.pose.pose.position.y, \
+                        hyp.pose.pose.position.z = pc
+                    if tf is not None:
+                        r, t = tf.rotation, tf.translation
+                        pm = quat_rotate((r.x, r.y, r.z, r.w), pc)
+                        size = ((x1 - x0) * z / fx, (x1 - x0) * z / fx,
+                                (y1 - y0) * z / fy)  # width, ~depth, height
+                        in_map.append((name, pm[0] + t.x, pm[1] + t.y,
+                                       pm[2] + t.z, size, score))
+                d2.results.append(hyp)
+                arr2d.detections.append(d2)
+            self.pub2d.publish(arr2d)
+
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if tf is not None:
+                self.tracker.update(in_map, now)
+            self.publish_objects()
+            if self.pubimg is not None:
+                self.publish_debug(bgr, dets, color.header)
+            self.log_stats()
+
+        def lookup(self, frame, stamp):
+            """map <- camera at the image time. The odom TF (EKF) often lags
+            the camera by ~50-100 ms, and waiting is useless here: the TF
+            listener shares this single-threaded node, so it cannot receive
+            while we block. So fall back to the newest transform if it is
+            within max_tf_age of the image."""
+            try:
+                return self.tf_buf.lookup_transform(
+                    self.map_frame, frame, stamp).transform
+            except Exception:
+                pass
+            try:
+                t = self.tf_buf.lookup_transform(self.map_frame, frame, Time())
+                age = abs((stamp - Time.from_msg(t.header.stamp)).nanoseconds) * 1e-9
+                if age <= self.max_tf_age:
+                    return t.transform
+                err = f'newest TF is {age:.2f} s from the image'
+            except Exception as e:  # no map yet / camera TF missing
+                err = str(e)
+            self.get_logger().warn(f'no TF {self.map_frame} <- {frame}: {err}',
+                                   throttle_duration_sec=10.0)
+            return None
+
+        def publish_objects(self):
+            stamp = self.get_clock().now().to_msg()
+            arr = Detection3DArray()
+            arr.header.stamp, arr.header.frame_id = stamp, self.map_frame
+            markers = MarkerArray()
+            clear = Marker(action=Marker.DELETEALL)
+            clear.header = arr.header
+            markers.markers.append(clear)
+            for o in self.tracker.confirmed():
+                pose = Pose()
+                pose.position.x, pose.position.y, pose.position.z = o['x'], o['y'], o['z']
+                pose.orientation.w = 1.0
+                d3 = Detection3D(header=arr.header, id=str(o['id']))
+                d3.bbox = BoundingBox3D(center=pose)
+                d3.bbox.size.x, d3.bbox.size.y, d3.bbox.size.z = o['size']
+                hyp = ObjectHypothesisWithPose()
+                hyp.hypothesis.class_id, hyp.hypothesis.score = o['cls'], o['score']
+                hyp.pose.pose = pose
+                d3.results.append(hyp)
+                arr.detections.append(d3)
+                for mid, mtype in ((2 * o['id'], Marker.CUBE),
+                                   (2 * o['id'] + 1, Marker.TEXT_VIEW_FACING)):
+                    m = Marker(header=arr.header, ns='objects', id=mid, type=mtype)
+                    m.pose = Pose()
+                    m.pose.position.x, m.pose.position.y = o['x'], o['y']
+                    m.pose.orientation.w = 1.0
+                    if mtype == Marker.CUBE:
+                        m.pose.position.z = o['z']
+                        m.scale.x, m.scale.y, m.scale.z = (max(0.05, s) for s in o['size'])
+                        m.color.r, m.color.g, m.color.a = 1.0, 0.5, 0.4
+                    else:
+                        m.pose.position.z = o['z'] + o['size'][2] / 2 + 0.15
+                        m.scale.z = 0.15
+                        m.text = f"{o['cls']} #{o['id']}"
+                        m.color.r = m.color.g = m.color.b = m.color.a = 1.0
+                    markers.markers.append(m)
+            self.pub3d.publish(arr)
+            self.pubm.publish(markers)
+
+        def publish_debug(self, bgr, dets, header):
+            for x0, y0, x1, y1, s, c in dets:
+                cv2.rectangle(bgr, (int(x0), int(y0)), (int(x1), int(y1)), (0, 200, 255), 2)
+                cv2.putText(bgr, f'{COCO_CLASSES[c]} {s:.2f}', (int(x0), int(y0) - 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
+            msg = self.bridge.cv2_to_imgmsg(bgr, 'bgr8')
+            msg.header = header
+            self.pubimg.publish(msg)
+
+        def log_stats(self):
+            n, busy, t0 = self.stats
+            elapsed = time.monotonic() - t0
+            if elapsed >= 30.0:
+                self.get_logger().info(
+                    f'{n / elapsed:.1f} Hz, {1000 * busy / max(n, 1):.0f} ms/inference, '
+                    f'{len(self.tracker.confirmed())} objects tracked')
+                self.stats = [0, 0.0, time.monotonic()]
+
+    rclpy.init()
+    node = ObjectDetector()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    if '--selftest' in sys.argv:
+        selftest()
+    elif '--bench' in sys.argv:
+        args = sys.argv[sys.argv.index('--bench') + 1:]
+        bench(*args[:2])
+    else:
+        main()
