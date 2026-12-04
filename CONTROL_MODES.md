@@ -18,6 +18,7 @@ control and operating mode by safety class.
 |---|---|---|---|
 | `linorobot2_fleet_bridge` | `SAFE_FLEET` | VDA 5050 2.0.0 over MQTT/TLS `:8883`; `fleet/cmd_vel_requested` -> `fleet/cmd_vel_authorized`; requires fresh `/odom`, `map -> base_footprint`, `/battery_state`, `/fleet/safety_state`, `/fleet/reconcile` | `linorobot2_direct_control`, `navigation.launch.py`, `teleop_keyboard.py` |
 | `linorobot2_direct_control` | `UNSAFE_DIRECT` | WebSocket `rosbridge` `:9090` for `agvapp/direct.html` + `/agv/control_mode`; publishes directly to `/cmd_vel`, `/goal_pose`, `/initialpose` | `linorobot2_fleet_bridge` (`mode_guard` aborts if `fleet_bridge` is active) |
+| `linorobot2_mapping` | `UNSAFE_DIRECT` | `slam_toolbox` + `frontier_explorer` (`/agv/explore/enable`, `/agv/explore/status`) + `map_saver_node` (`/agv/save_map/request`, `/agv/save_map/result`) + `rosbridge` `:9090` | `linorobot2_fleet_bridge`, `amcl`, `map_server` (`mode_guard` enforces single `map->odom` owner) |
 | `linorobot2_bench_inputs` | `UNSAFE_BENCH_ONLY` | CLI `--i-confirm-wheels-up-bench-test` publishing `battery_state`, `fleet/safety_state`, `/agv/bench_inputs_active` for wheels-up bench tests only | Production floor operation (`touch COLCON_IGNORE` to exclude from builds) |
 | `linorobot2_bringup` (`camera.launch.py`) | `OPTIONAL_PERCEPTION` | D435i YOLOX-s detector publishing `/detections`, `/detected_objects` (`map` frame) | Independent; does not feed `/cmd_vel` |
 

@@ -870,3 +870,16 @@ is installed as above.
 - `python3 linorobot2_bench_inputs/linorobot2_bench_inputs/bench_inputs_publisher.py` without `--i-confirm-wheels-up-bench-test` exits with code 2 and refuses to publish.
 - `colcon build --packages-select linorobot2_direct_control linorobot2_bench_inputs` builds independently on ROS 2 Jazzy.
 - `pytest linorobot2_fleet_bridge/test/test_namespace_launch.py -q` passes both `use_object_boxes:=true` (default) and `use_object_boxes:=false`.
+
+## 32. Modular SLAM + autonomous frontier mapping (`linorobot2_mapping`, 2026-12-04)
+
+**What changed.**
+- Fixed `linorobot2_navigation/launch/slam.launch.py` using `RewrittenYaml` so `global_costmap.global_costmap.ros__parameters.static_layer.map_topic` uses `/map` during SLAM instead of `/map_nav` (which does not exist without `object_boxes.py`).
+- Added standalone package `linorobot2_mapping` (`UNSAFE_DIRECT`):
+  - `mode_guard.py`: refuses launch if `fleet_bridge`, `linorobot2_fleet_bridge`, `amcl`, or `map_server` is running.
+  - `frontier_explorer.py`: starts paused (`auto_start:=false`), clusters reachable free-to-unknown frontiers (`clearance_m:=0.35`), drives via Nav2 `/navigate_to_pose` with blacklisting & pause support via `/agv/explore/enable` and `/agv/explore/status`.
+  - `map_saver_node.py`: saves validated basenames via `nav2_map_server map_saver_cli` on `/agv/save_map/request` or `/agv/save_map` (`Trigger`).
+  - `launch/mapping.launch.py`: defaults `resolution:=0.05` and caps Nav2 `FollowPath.max_vel_x:=0.15` for safe autonomous mapping.
+
+**Pass criteria.**
+- `pytest linorobot2_mapping/test/test_mapping_logic.py -q` verifies frontier detection, blacklisting, conflict guard, `sanitize_map_name`, and `slam.launch.py` `/map` rewrite offline.
