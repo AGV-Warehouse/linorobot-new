@@ -24,6 +24,11 @@ def generate_launch_description():
             description='WebSocket port for agvapp direct.html (?ros=ws://<robot-ip>:9090)',
         ),
         DeclareLaunchArgument(
+            'start_rosbridge',
+            default_value='false',
+            description='Set true only if agv-bringup/robot.launch.py is not already serving rosbridge :9090',
+        ),
+        DeclareLaunchArgument(
             'map_viewer',
             default_value='false',
             description='Optionally start legacy port-8000 HTTP map viewer',
@@ -40,6 +45,7 @@ def generate_launch_description():
             output='screen',
         ),
         Node(
+            condition=IfCondition(LaunchConfiguration('start_rosbridge')),
             package='rosbridge_server',
             executable='rosbridge_websocket',
             name='rosbridge_websocket',
@@ -51,6 +57,7 @@ def generate_launch_description():
             }],
         ),
         Node(
+            condition=IfCondition(LaunchConfiguration('start_rosbridge')),
             package='rosapi',
             executable='rosapi_node',
             name='rosapi',

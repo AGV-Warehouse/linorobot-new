@@ -16,7 +16,10 @@ sudo systemctl stop agv-navigation
 ```bash
 colcon build --packages-select linorobot2_mapping
 source install/setup.bash
+# Default (agv-bringup.service already runs rosbridge on :9090):
 ros2 launch linorobot2_mapping mapping.launch.py resolution:=0.05
+# If you stopped agv-bringup or launched robot.launch.py with rosbridge:=false:
+ros2 launch linorobot2_mapping mapping.launch.py resolution:=0.05 start_rosbridge:=true
 ```
 
 - Starts paused (`auto_start_explore:=false`). Trigger exploration from `agvapp/direct.html` or via `/agv/explore/enable` (`std_msgs/Bool`).

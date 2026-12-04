@@ -54,3 +54,69 @@ def test_slam_launch_rewrites_global_costmap_map_topic():
     text = slam_launch.read_text(encoding='utf-8')
     assert 'RewrittenYaml' in text
     assert "static_layer.map_topic': '/map'" in text
+
+
+def test_start_rosbridge_defaults_false_to_avoid_9090_conflict():
+    root = Path(__file__).resolve().parents[2]
+    for rel in (
+        'linorobot2_mapping/launch/mapping.launch.py',
+        'linorobot2_direct_control/launch/direct_control.launch.py',
+    ):
+        txt = (root / rel).read_text(encoding='utf-8')
+        assert "'start_rosbridge'" in txt and "default_value='false'" in txt
+        assert "IfCondition(LaunchConfiguration('start_rosbridge'))" in txt
+
+
+def test_robot_preflight_evaluator_covers_direct_mapping_and_fleet():
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location('robot_preflight', root / 'tools' / 'robot_preflight.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    all_pkgs = {
+        pkg: True
+        for pkg in (
+            'linorobot2_bringup',
+            'linorobot2_navigation',
+            'linorobot2_direct_control',
+            'linorobot2_mapping',
+            'vda5050_core',
+            'linorobot2_fleet_bridge',
+        )
+    }
+
+    r_direct = mod.evaluate_preflight(
+        'direct',
+        devices={'/dev/ttyACM0': True, '/dev/rplidar': True},
+        systemd_states={'agv-bringup.service': 'active', 'agv-navigation.service': 'active'},
+        port_9090_open=True,
+        packages_built=all_pkgs,
+        ros_nodes=['/rosbridge_websocket'],
+    )
+    assert r_direct['ready'] is True
+    assert 'start_rosbridge:=true' not in r_direct['recommendedCommand']
+
+    r_map_bad = mod.evaluate_preflight(
+        'mapping',
+        devices={'/dev/ttyACM0': True, '/dev/rplidar': True},
+        systemd_states={'agv-bringup.service': 'active', 'agv-navigation.service': 'active'},
+        port_9090_open=True,
+        packages_built=all_pkgs,
+        ros_nodes=['/amcl'],
+    )
+    assert r_map_bad['ready'] is False
+    assert any(c['name'] == 'agv_navigation_conflict' and c['status'] == 'FAIL' for c in r_map_bad['checks'])
+
+    r_fleet = mod.evaluate_preflight(
+        'fleet',
+        devices={'/dev/ttyACM0': True, '/dev/rplidar': True},
+        systemd_states={'agv-bringup.service': 'active', 'agv-navigation.service': 'inactive'},
+        port_9090_open=False,
+        packages_built=all_pkgs,
+        ros_nodes=[],
+        ros_topics=['/odom', '/scan'],
+    )
+    assert r_fleet['ready'] is True
+    assert any(c['name'] == 'fleet_safety_inputs' and c['status'] == 'WARN' for c in r_fleet['checks'])

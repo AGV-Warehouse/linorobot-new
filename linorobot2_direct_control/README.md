@@ -18,7 +18,10 @@ map/goal control over `rosbridge_server` (`ws://<robot-ip>:9090`) for `agvapp/di
 ```bash
 colcon build --packages-select linorobot2_direct_control
 source install/setup.bash
+# When agv-bringup.service (robot.launch.py) is already running and owns :9090:
 ros2 launch linorobot2_direct_control direct_control.launch.py
+# Standalone (when robot.launch.py was launched with rosbridge:=false):
+ros2 launch linorobot2_direct_control direct_control.launch.py start_rosbridge:=true
 ```
 
-Connect from `agvapp/direct.html?ros=ws://<robot-ip>:9090` over HTTP (not HTTPS).
+Connect from `agvapp` over HTTP (`python3 tools/serve_direct.py --robot-ip <robot-ip>`, not HTTPS).

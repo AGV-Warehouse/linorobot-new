@@ -56,6 +56,11 @@ def generate_launch_description():
             description='SLAM grid resolution in metres (0.05 recommended for large floors)',
         ),
         DeclareLaunchArgument('rosbridge_port', default_value='9090'),
+        DeclareLaunchArgument(
+            'start_rosbridge',
+            default_value='false',
+            description='Set true only if agv-bringup/robot.launch.py was started with rosbridge:=false',
+        ),
         DeclareLaunchArgument('enable_nav2', default_value='true'),
         DeclareLaunchArgument('enable_explorer', default_value='true'),
         DeclareLaunchArgument('auto_start_explore', default_value='false'),
@@ -105,6 +110,7 @@ def generate_launch_description():
             }],
         ),
         Node(
+            condition=IfCondition(LaunchConfiguration('start_rosbridge')),
             package='rosbridge_server',
             executable='rosbridge_websocket',
             name='rosbridge_websocket',
@@ -116,6 +122,7 @@ def generate_launch_description():
             }],
         ),
         Node(
+            condition=IfCondition(LaunchConfiguration('start_rosbridge')),
             package='rosapi',
             executable='rosapi_node',
             name='rosapi',

@@ -1,4 +1,5 @@
 **Documentation: [https://linorobot.github.io/linorobot2](https://linorobot.github.io/linorobot2)**
+**Real-Robot Test & Package Architecture Guide: [docs/REAL_ROBOT_TEST_GUIDE.md](docs/REAL_ROBOT_TEST_GUIDE.md) | [CONTROL_MODES.md](CONTROL_MODES.md)**
 
 ---
 
