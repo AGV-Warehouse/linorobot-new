@@ -608,7 +608,9 @@ def main():
                 self.tracker.missed(self.empty_in_view(tf, seen, depth_m, fx, fy, cx, cy))
             self.publish_objects()
             self.publish_map_boxes()
-            if self.pubimg is not None:
+            # Only draw/publish the annotated image while someone (the map
+            # page's camera view, rqt) is subscribed.
+            if self.pubimg is not None and self.pubimg.get_subscription_count() > 0:
                 self.publish_debug(bgr, dets, color.header)
             self.log_stats()
 

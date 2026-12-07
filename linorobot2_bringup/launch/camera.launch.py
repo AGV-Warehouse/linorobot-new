@@ -33,7 +33,8 @@ def generate_launch_description():
         ('rate_hz', '8.0', 'Inference rate cap'),
         ('threads', '4', 'CPU threads for inference (Jetson has 6 cores)'),
         ('map_frame', 'map', 'Frame objects are tracked in (base_footprint to test without SLAM/AMCL)'),
-        ('debug_image', 'false', 'Publish /detections/image with boxes drawn'),
+        ('debug_image', 'true', 'Publish /detections/image with boxes drawn (only '
+                                'built while subscribed, e.g. the :8000 camera view)'),
         # Camera mount on the robot (base_footprint -> camera_link), metres /
         # radians. camera_link is the D435i body: x forward, z up.
         ('cam_x', '0.25', 'Camera forward of the rotation centre'),

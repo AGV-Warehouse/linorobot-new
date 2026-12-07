@@ -41,6 +41,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
 from nav_msgs.msg import OccupancyGrid, Path
 from std_msgs.msg import Float32MultiArray
+from sensor_msgs.msg import Image as RosImage
+from rclpy.qos import qos_profile_sensor_data
 try:  # camera objects are optional; the viewer works without vision_msgs
     from vision_msgs.msg import Detection3DArray
 except ImportError:
@@ -49,6 +51,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 
 PORT = 8000
 UPSCALE = 4          # pixels per map cell, makes the image easier to see
+CAMERA_IDLE_S = 10  # drop the camera subscription when nobody is watching
 MAP_POLL_MS = 500    # browser meta poll; map image reloads only when it changed
 ROBOT_HALF = 0.275   # meters: half of the 550mm x 550mm square footprint
 
@@ -66,6 +69,14 @@ class MapRenderer(Node):
         self._cam_boxes = []    # [[xmin,ymin,xmax,ymax], ...] stamped into /map_nav
         self._cam_objects = []  # [[x, y, label], ...] tracked by the camera
         self._cam_time = 0.0
+        # Live camera (object_detector's annotated /detections/image). The
+        # raw image is ~0.9 MB per frame, so only subscribe while a browser
+        # is actually showing it: /camera.jpg requests keep it alive, and the
+        # subscription is dropped CAMERA_IDLE_S after the last one.
+        self._jpeg, self._jpeg_time = None, 0.0
+        self._cam_wanted = 0.0
+        self._cam_sub = None
+        self.create_timer(1.0, self._manage_camera)
         self._goal = None       # (x, y, yaw) = last pose of the current plan
         self._plan_time = 0.0   # monotonic time of the last /plan message
 
@@ -137,6 +148,35 @@ class MapRenderer(Node):
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         with self._lock:
             self._pose = (p.x, p.y, yaw)
+
+    def _manage_camera(self):
+        wanted = time.monotonic() - self._cam_wanted < CAMERA_IDLE_S
+        if wanted and self._cam_sub is None:
+            self._cam_sub = self.create_subscription(
+                RosImage, '/detections/image', self._on_camera, qos_profile_sensor_data)
+        elif not wanted and self._cam_sub is not None:
+            self.destroy_subscription(self._cam_sub)
+            self._cam_sub = None
+
+    def _on_camera(self, msg):
+        if msg.encoding not in ('bgr8', 'rgb8') or msg.step != msg.width * 3:
+            return
+        arr = np.frombuffer(bytes(msg.data), np.uint8).reshape(msg.height, msg.width, 3)
+        if msg.encoding == 'bgr8':
+            arr = arr[:, :, ::-1]
+        buf = io.BytesIO()
+        Image.fromarray(arr).save(buf, format='JPEG', quality=70)
+        with self._lock:
+            self._jpeg, self._jpeg_time = buf.getvalue(), time.monotonic()
+
+    def camera_jpeg(self):
+        """Latest annotated frame, or None if none arrived in the last 3 s
+        (detector not running, or the subscription is just starting)."""
+        self._cam_wanted = time.monotonic()
+        with self._lock:
+            if self._jpeg is None or time.monotonic() - self._jpeg_time > 3.0:
+                return None
+            return self._jpeg
 
     def _on_cam_boxes(self, msg):
         d = list(msg.data)
@@ -270,14 +310,20 @@ HTML = """<!doctype html><html><head><meta charset="utf-8">
        word-break:break-all;background:#111;border:1px solid #444;border-radius:4px;
        max-width:98vw;margin:8px auto;padding:8px;display:none}
  small{color:#999}
+ #cam{image-rendering:auto;cursor:default;margin:8px auto;display:none}
+ #camnote{color:#999;font-size:13px}
 </style></head><body>
 <h3>Live SLAM map &mdash; robot in <span style="color:#f33">red</span>,
 goal in <span style="color:#39f">blue</span>,
-path in <span style="color:#3c6">green</span></h3>
+path in <span style="color:#3c6">green</span>,
+camera objects in <span style="color:#f80">orange</span></h3>
 <div id="bar">hover over the map for coordinates</div>
 <div id="wrap"><img id="m" src="/map.png"><canvas id="ov"></canvas></div>
 <div><button id="posebtn">&#128205; set robot pose</button></div>
 <pre id="goal"></pre>
+<h3>Camera &mdash; what the object detector sees</h3>
+<img id="cam" alt="camera"><div id="camnote">waiting for the camera&hellip;
+(is <code>camera.launch.py</code> running?)</div>
 <small>click on the map to generate a nav goal command for that spot &mdash; or press
 "set robot pose", click where the robot IS, then click a point it is FACING
 (publishes /initialpose for AMCL, like RViz 2D Pose Estimate)</small>
@@ -421,6 +467,23 @@ path in <span style="color:#3c6">green</span></h3>
    pendingGoal = c;                    // show the blue destination immediately
    drawRobot();
  });
+ // Camera: fetch the next frame as soon as the previous one has loaded
+ // (~detector rate), back off to 1 s while there is no frame.
+ const cam = document.getElementById('cam'), camnote = document.getElementById('camnote');
+ async function camTick(){
+   let wait = 1000;
+   try{
+     const r = await fetch('/camera.jpg?' + Date.now(), {cache: 'no-store'});
+     if(r.status === 200){
+       const url = URL.createObjectURL(await r.blob());
+       await new Promise(ok => { cam.onload = ok; cam.onerror = ok; cam.src = url; });
+       URL.revokeObjectURL(url);
+       cam.style.display = 'block'; camnote.style.display = 'none'; wait = 100;
+     } else { cam.style.display = 'none'; camnote.style.display = 'block'; }
+   }catch(e){}
+   setTimeout(camTick, wait);
+ }
+ camTick();
 </script></body></html>""".replace('__POLL__', str(MAP_POLL_MS))
 
 
@@ -440,6 +503,14 @@ def make_handler(node):
         def do_GET(self):
             if self.path.startswith('/map.png'):
                 self._send(node.png(), 'image/png')
+            elif self.path.startswith('/camera.jpg'):
+                jpg = node.camera_jpeg()
+                if jpg is None:
+                    self.send_response(204)  # no frame (yet): page shows a note
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                else:
+                    self._send(jpg, 'image/jpeg')
             elif self.path.startswith('/meta.json'):
                 self._send(node.meta_json(), 'application/json')
             elif self.path.startswith('/set_initialpose'):

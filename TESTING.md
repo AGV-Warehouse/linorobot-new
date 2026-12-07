@@ -779,3 +779,15 @@ jitter, each one a full /map_nav reload for the global costmap; fixed with a
 10 cm hysteresis (republish only on appear/vanish or >10 cm moves): 4 updates
 in ~60 s, all count changes. Detector 5.7-6.6 Hz, 36 ms/inference. Not yet
 checked: planning around the box (needs a goal), forgetting on removal.
+
+Camera view on the map page (2026-12-06): `http://<robot-ip>:8000` now shows
+the detector's annotated image (boxes + labels) under the map. `map_viewer.py`
+subscribes to `/detections/image` only while a browser requests `/camera.jpg`
+(dropped 10 s after the last request) and serves it as JPEG (~31 KB);
+`object_detector.py` only draws/publishes that image while something is
+subscribed, so `debug_image` now defaults to true at no idle cost. Pass: open
+the page with `camera.launch.py` running; the camera panel updates a few times
+a second; with no detector, it says "waiting for the camera". Run: endpoint
+returned 204 on the first request (subscription starting), then 200 with
+30-32 KB frames; detector 5.5 Hz. Not screenshot-checked (headless chromium is
+a snap here and failed to write the screenshot).
