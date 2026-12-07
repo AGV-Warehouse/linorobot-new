@@ -776,3 +776,22 @@ python3 -m pytest src/linorobot2/linorobot2_fleet_bridge/test/test_namespace_lau
 ros2 launch linorobot2_fleet_bridge fleet.launch.py map:=$HOME/<map>.yaml start_hardware:=false
 ros2 topic info /map_nav -v
 ```
+
+## 30. Camera stop zone (collision monitor) (2026-12-06)
+
+`fleet_navigation.yaml`: collision monitor source `camera` (PointCloud2
+`detections/points` from linorobot2_bringup `object_detector.py`, heights
+0.03-0.6 m) feeding a new `CameraStop` stop polygon, 0.275-0.625 m ahead,
++-0.30 m wide; `FootprintApproach` is now lidar-only (`sources_names: [scan]`).
+The approach polygon stops ~2.5 cm before contact at 0.05 m/s, inside the
+D435i's ~0.2 m minimum depth, hence a separate zone. Fail-safe: the camera
+cloud missing for `source_timeout` (1 s) stops the robot, so
+`ros2 launch linorobot2_bringup camera.launch.py` must run for fleet motion.
+
+Isolated check (no robot): run collision_monitor with this file under a spare
+ROS_DOMAIN_ID, publish a static odom->base_footprint->camera_color_optical_frame
+TF, a far LaserScan, the footprint and a 0.05 m/s `cmd_vel_smoothed`; pass:
+empty cloud -> `cmd_vel` 0.05, points 0.15 m ahead of the front edge -> 0.0,
+points 1.25 m ahead -> 0.05, floor points (z < 0.03) -> 0.05, cloud stops ->
+0.0 after 1 s. All five passed 2026-12-06. Live stop with the robot driving
+still needs safe-to-move authorization.
