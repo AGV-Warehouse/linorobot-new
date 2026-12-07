@@ -791,3 +791,26 @@ a second; with no detector, it says "waiting for the camera". Run: endpoint
 returned 204 on the first request (subscription starting), then 200 with
 30-32 KB frames; detector 5.5 Hz. Not screenshot-checked (headless chromium is
 a snap here and failed to write the screenshot).
+
+## 28. Camera stop zone in the fleet collision monitor
+
+What changed: `object_detector.py` publishes `/detections/points`
+(`sensor_msgs/PointCloud2`, camera optical frame, image stamp): a 10x10 sample
+of the depth inside every detection box, keeping only pixels within 0.4 m of
+the box's median depth, every processed frame (an empty cloud when nothing is
+seen). The fleet branch `claude/fleet-camera-stop` (fleet_navigation.yaml) adds
+it to the collision monitor as source `camera` (heights 0.03-0.6 m in
+base_footprint) feeding a new `CameraStop` stop polygon from the front edge
+(x 0.275) to 0.35 m ahead, 0.6 m wide; the lidar keeps `FootprintApproach`.
+Fail-safe: no cloud for 1 s stops the robot, so fleet motion needs
+`camera.launch.py` running. Detections mid-edge now stop the robot even when
+the lidar plane misses the object (it still does not replan around it).
+
+Isolated test 2026-12-06 (ROS_DOMAIN_ID=78, the installed fleet config, fake
+scan/footprint/cloud, 0.05 m/s commanded): empty cloud passes 0.05; object
+0.15 m ahead of the front edge -> 0.0; object 1.25 m ahead passes; floor-height
+points ignored; cloud stopped -> 0.0 after 1 s. Live: cloud 8 Hz, subscribed by
+the fleet collision_monitor (active); 94 real points 1.65-2.39 m ahead, none in
+the zone. Heights read 0.40-1.03 m with the placeholder cam_z 0.30 (camera is
+really ~0.1 m up): measure the mount before relying on the height limits.
+Not yet done: a live stop with the robot driving (needs safe-to-move).

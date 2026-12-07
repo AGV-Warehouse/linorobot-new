@@ -233,6 +233,29 @@ def box_depth(depth_m, box, shrink=0.5, min_valid=0.15, max_range=6.0):
     return float(np.median(valid))
 
 
+def obstacle_points(depth_m, box, fx, fy, cx, cy, grid=10, band=0.4,
+                    max_range=6.0):
+    """Real surface points of a detected object for the collision monitor:
+    a grid x grid sample of the depth inside the box (inner 80 %), keeping
+    only pixels within `band` m of the box's median depth (drops background
+    seen past the object). Returns [(x, y, z), ...] in the camera OPTICAL
+    frame; [] if the box has no usable depth."""
+    x0, y0, x1, y1 = box
+    mx, my = (x1 - x0) * 0.1, (y1 - y0) * 0.1
+    h, w = depth_m.shape
+    us = np.clip(np.linspace(x0 + mx, x1 - mx, grid), 0, w - 1).astype(int)
+    vs = np.clip(np.linspace(y0 + my, y1 - my, grid), 0, h - 1).astype(int)
+    uu, vv = np.meshgrid(us, vs)
+    z = depth_m[vv, uu]
+    ok = (z > 0.1) & (z < max_range)
+    if ok.sum() < 3:
+        return []
+    med = float(np.median(z[ok]))
+    ok &= np.abs(z - med) <= band
+    z, uu, vv = z[ok], uu[ok], vv[ok]
+    return list(zip(((uu - cx) * z / fx).tolist(), ((vv - cy) * z / fy).tolist(), z.tolist()))
+
+
 def deproject(u, v, z, fx, fy, cx, cy):
     """Pixel + depth -> point in the camera OPTICAL frame (x right, y down,
     z forward). Aligned depth uses the color intrinsics, no distortion
@@ -436,6 +459,13 @@ def selftest():
     t.missed({t.objects[0]['id']} )
     t.update([], 40)
     assert t.objects == []
+    # obstacle points: object at 1 m in front of a 3 m wall -> only the object
+    d = np.full((480, 640), 3.0, np.float32)
+    d[200:280, 280:360] = 1.0
+    pts = obstacle_points(d, (270, 190, 370, 290), 600, 600, 320, 240)
+    assert pts and all(abs(p[2] - 1.0) < 1e-6 for p in pts), pts[:3]
+    assert len(pts) >= 30 and all(abs(p[0]) < 0.1 for p in pts)
+    assert obstacle_points(np.zeros((480, 640), np.float32), (270, 190, 370, 290), 600, 600, 320, 240) == []
     # hysteresis: 5 cm jitter is ignored, 15 cm or a new box is not
     assert not boxes_changed([1.0, 1.0, 1.5, 1.5], [1.05, 1.0, 1.55, 1.5])
     assert boxes_changed([1.0, 1.0, 1.5, 1.5], [1.15, 1.0, 1.65, 1.5])
@@ -476,7 +506,8 @@ def main():
     from rclpy.time import Time
     import message_filters
     from cv_bridge import CvBridge
-    from sensor_msgs.msg import CameraInfo, Image
+    from sensor_msgs.msg import CameraInfo, Image, PointCloud2
+    from sensor_msgs_py import point_cloud2
     from geometry_msgs.msg import Pose
     from vision_msgs.msg import (BoundingBox3D, Detection2D, Detection2DArray,
                                  Detection3D, Detection3DArray,
@@ -531,6 +562,10 @@ def main():
             self.pub2d = self.create_publisher(Detection2DArray, 'detections', 10)
             self.pub3d = self.create_publisher(Detection3DArray, 'detected_objects', 10)
             self.pubm = self.create_publisher(MarkerArray, 'detected_objects/markers', 10)
+            # Surface points of every detection, every processed frame (empty
+            # cloud when nothing is seen), for the collision monitor's camera
+            # stop zone. If this stream stops, the monitor stops the robot.
+            self.pubpts = self.create_publisher(PointCloud2, 'detections/points', 5)
             latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                  reliability=ReliabilityPolicy.RELIABLE)
             self.pubboxes = self.create_publisher(Float32MultiArray,
@@ -578,6 +613,7 @@ def main():
 
             arr2d = Detection2DArray(header=color.header)
             in_map = []
+            cloud = []
             for x0, y0, x1, y1, score, c in dets:
                 name = COCO_CLASSES[c]
                 d2 = Detection2D(header=color.header)
@@ -586,6 +622,8 @@ def main():
                 d2.bbox.size_x, d2.bbox.size_y = x1 - x0, y1 - y0
                 hyp = ObjectHypothesisWithPose()
                 hyp.hypothesis.class_id, hyp.hypothesis.score = name, score
+                cloud += obstacle_points(depth_m, (x0, y0, x1, y1), fx, fy, cx, cy,
+                                         max_range=self.max_range)
                 z = box_depth(depth_m, (x0, y0, x1, y1), max_range=self.max_range)
                 if z is not None:
                     pc = deproject((x0 + x1) / 2, (y0 + y1) / 2, z, fx, fy, cx, cy)
@@ -601,6 +639,7 @@ def main():
                 d2.results.append(hyp)
                 arr2d.detections.append(d2)
             self.pub2d.publish(arr2d)
+            self.pubpts.publish(point_cloud2.create_cloud_xyz32(color.header, cloud))
 
             now = self.get_clock().now().nanoseconds * 1e-9
             if tf is not None:
