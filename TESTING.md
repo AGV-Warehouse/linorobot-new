@@ -795,3 +795,27 @@ empty cloud -> `cmd_vel` 0.05, points 0.15 m ahead of the front edge -> 0.0,
 points 1.25 m ahead -> 0.05, floor points (z < 0.03) -> 0.05, cloud stops ->
 0.0 after 1 s. All five passed 2026-12-06. Live stop with the robot driving
 still needs safe-to-move authorization.
+
+## 31. Rejections are never silent (2026-12-06)
+
+Order/instantAction rejections used to log only the first `ORDER_REJECTED`
+code (no reason) and then nothing while the fault stayed latched, so a fleet
+server resending a bad order every second looked like silence. Now:
+- every rejection logs `ORDER_REJECTED_REASON` / `ACTION_REJECTED_REASON` with
+  the reason, `rejectedOrderId`, `orderUpdateId`; identical repeats are
+  summarised every 30 s (`repeatsSinceLastLog`);
+- reasons are specific: the start-node check prints the node, both positions,
+  the distance and `arrival_tolerance_m`; "not ready" lists what is missing
+  (commissioning, MQTT, initPosition running, map TF, battery_state,
+  fleet/safety_state, odom);
+- the VDA5050 state's error carries `errorDescription` (latest reason for the
+  latched code; "Blocked after (re)start: run fleet/reconcile" or the
+  not-ready list otherwise).
+
+Checks: unit test `VdaState.ErrorDescriptionReachesTheServer`; all 31 gtests
+pass when run with `LD_LIBRARY_PATH=$HOME/.local/vda5050/lib` (plain `ctest`
+fails all six for want of that path). Live 2026-12-06 (openTCS resending
+`fleet-55966ea6...-0` at 1 Hz): log showed `First node P-START at (0.556,
+-0.471) is 0.159 m from the robot at (0.398, -0.489); limit arrival_tolerance_m
+0.120`, after two startup reasons (no map TF / odom stale) in the first
+second after the bridge started.
