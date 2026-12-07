@@ -147,16 +147,18 @@ Each of these cost real time; check them first next time.
   /odom/unfiltered`; 3.27 V, no faults, PC samples (`mdw 0xE000101C`,
   resolved with `arm-none-eabi-addr2line -f -e .pio/build/nucleo_h753zi/firmware.elf`)
   in `loop()` / `Uart::read()`. So it can wedge at boot, not only after a flash.
-- **Nucleo USB drops the moment the motors start (2026-12-07).** A fleet order
-  started driving at 01:08:11 and `/dev/ttyACM0` was re-created in that same
-  second; `/odom/unfiltered` stopped, `odom->base_footprint` froze, the fleet
-  bridge raised `SENSOR_OR_SAFETY_LOST` and the collision monitor logged
-  `laser->base_footprint ... extrapolation into the future`. Restarting
-  agv-bringup did NOT bring the session back (agent up, no Nucleo node):
-  replug CN1 as above. The Jetson also lost power outright at 23:22:49 the
-  same night. Suspect the power wiring under motor inrush (shared supply /
-  ground with the Jetson and Nucleo, USB cable/hub). Check: `stat -c %y
-  /dev/ttyACM0` -- a time later than boot means the Nucleo re-enumerated.
+- **Nucleo link goes silent the moment the motors start (2026-12-07).** A
+  fleet order started driving at 01:08:11 and that was the last I/O on
+  `/dev/ttyACM0` (a tty's mtime is updated on reads/writes, so `stat -c %y
+  /dev/ttyACM0` shows when the link last carried data -- it is NOT proof of a
+  USB re-enumeration). `/odom/unfiltered` stopped, `odom->base_footprint`
+  froze, the fleet bridge raised `SENSOR_OR_SAFETY_LOST` and the collision
+  monitor logged `laser->base_footprint ... extrapolation into the future`.
+  Restarting agv-bringup did NOT bring the session back (agent up, no Nucleo
+  node); a Jetson power-cycle + replug did. The Jetson also lost power outright
+  at 23:22:49 the same night. Suspect power under motor inrush (shared supply /
+  ground with the Jetson and Nucleo, USB cable/hub) or a Nucleo firmware
+  fault on the first drive command -- not yet distinguished.
 - **Nav2 navigation never activates** (`Failed to activate local_costmap
   because transform from base_footprint to odom did not become available`,
   `Aborting bringup`): navigation was started while the base had no odom.
