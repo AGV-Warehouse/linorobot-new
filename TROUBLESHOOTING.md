@@ -156,9 +156,9 @@ Each of these cost real time; check them first next time.
   monitor logged `laser->base_footprint ... extrapolation into the future`.
   Restarting agv-bringup did NOT bring the session back (agent up, no Nucleo
   node); a Jetson power-cycle + replug did. The Jetson also lost power outright
-  at 23:22:49 the same night. Suspect power under motor inrush (shared supply /
-  ground with the Jetson and Nucleo, USB cable/hub) or a Nucleo firmware
-  fault on the first drive command -- not yet distinguished.
+  at 23:22:49 the same night. **Cause: an unstable (loose) power wire**,
+  found and fixed by hand the same night -- not firmware, not USB. If the link
+  or the Jetson drops again as the motors start, check the power wiring first.
 - **Nav2 navigation never activates** (`Failed to activate local_costmap
   because transform from base_footprint to odom did not become available`,
   `Aborting bringup`): navigation was started while the base had no odom.
