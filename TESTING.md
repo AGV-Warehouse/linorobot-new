@@ -895,8 +895,8 @@ side with the gateway's `start_offset_limit_m` raised to 0.6):
 rejoin approach (`fleet-5bed5d2c...`, 01:08:11) was blamed on `/amcl_pose`
 being 618 s old. The bridge never uses `/amcl_pose` for readiness (only to
 confirm initPosition); it reads the pose from TF `map`->`base_footprint` every
-tick and checks that TF's age. Actual cause: the Nucleo's USB re-enumerated the
-moment the motors were driven (`/dev/ttyACM0` re-created at 01:08:11), the
+tick and checks that TF's age. Actual cause: the Nucleo serial link went silent the
+moment the motors were driven (last I/O on `/dev/ttyACM0` at 01:08:11), the
 micro-ROS agent kept the dead port, `/odom/unfiltered` stopped, and the
 `odom`->`base_footprint` TF froze at 1796623691.943 -> collision monitor and
 controller TF extrapolation errors, robot stopped. Now the fault carries
