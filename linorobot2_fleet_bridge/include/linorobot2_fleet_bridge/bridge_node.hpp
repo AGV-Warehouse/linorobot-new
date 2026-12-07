@@ -69,6 +69,10 @@ private:
   std::string logged_fault_;
   std::map<std::string,RobotState::Clock::time_point> action_deadlines_;
   std::string localization_id_;
+  // Rejoin: orders whose first node is within rejoin_radius_ (but beyond
+  // tolerance_) start with an approach leg onto that node.
+  double rejoin_radius_=0.6, rejoin_corridor_=0.3;
+  std::string approach_order_id_;  // orderId whose approach leg has been started
   double max_age_=2, tolerance_=0.12, max_speed_=0.05, max_turn_=0.25;
   double max_acceleration_=0.05, max_deceleration_=0.1;
   double initial_pose_covariance_xy_=0.25, initial_pose_covariance_yaw_=0.0685;
@@ -77,6 +81,7 @@ private:
   void enqueue(std::function<void()> callback);
   void tick();
   void receive_order(const Json& order);
+  void start_approach(const Json& node,double distance);
   void receive_actions(const Json& actions);
   void publish_state();
   void connection(bool online);

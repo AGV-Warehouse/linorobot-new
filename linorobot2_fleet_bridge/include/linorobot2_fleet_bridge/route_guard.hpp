@@ -8,14 +8,16 @@ struct Pose { double x=0, y=0, yaw=0; };
 class RouteGuard {
 public:
   explicit RouteGuard(double half_width): width_(half_width) {}
-  void authorize(Pose start, Pose end);
+  // half_width <= 0: the configured edge corridor; otherwise this leg's own width
+  // (the rejoin approach uses a robot->node capsule of its own width).
+  void authorize(Pose start, Pose end, double half_width=-1);
   void revoke() { active_=false; }
   bool contains(Pose point) const;
   bool accepts(const std::vector<Pose>& path) const;
   bool active() const { return active_; }
 private:
   Pose start_, end_;
-  double width_;
+  double width_, leg_width_=0;
   bool active_=false;
 };
 }

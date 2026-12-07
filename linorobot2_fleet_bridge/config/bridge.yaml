@@ -9,6 +9,13 @@ linorobot2_fleet_bridge:
     journal_path: ''
     sensor_max_age_s: 2.0
     arrival_tolerance_m: 0.12
+    # Rejoin: an order whose first node is more than arrival_tolerance_m but at
+    # most rejoin_radius_m from the robot starts with an approach leg onto that
+    # node (planned + followed by Nav2, gated like an edge, inside a robot->node
+    # corridor of rejoin_corridor_half_width_m). Farther: rejected.
+    # rejoin_radius_m: arrival_tolerance_m disables it (old behaviour).
+    rejoin_radius_m: 0.6
+    rejoin_corridor_half_width_m: 0.3
     # Initial-pose covariance sent to AMCL in initPosition (x/y share one variance).
     initial_pose_covariance_xy: 0.25
     initial_pose_covariance_yaw: 0.0685
