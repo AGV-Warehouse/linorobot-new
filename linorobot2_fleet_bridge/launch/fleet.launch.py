@@ -23,6 +23,15 @@ def parameter_files(package, namespace, bridge_config, nav_config=None):
     return raw_params, params, bridge_params
 
 
+def costmap_remaps(namespace):
+    """(planner, controller) remappings from the costmaps' namespaced copies of
+    the relative layer topics onto the robot's own /<ns>/map_nav and /<ns>/scan."""
+    ns = f'/{namespace}' if namespace else ''
+    return ([(f'{ns}/global_costmap/map_nav', f'{ns}/map_nav'),
+             (f'{ns}/global_costmap/scan', f'{ns}/scan')],
+            [(f'{ns}/local_costmap/scan', f'{ns}/scan')])
+
+
 def start(context):
     package = Path(get_package_share_directory('linorobot2_fleet_bridge'))
     nav = Path(get_package_share_directory('nav2_bringup'))
@@ -33,6 +42,12 @@ def start(context):
     raw_params, params, bridge_params = parameter_files(
         package, namespace, LaunchConfiguration('bridge_config'),
         LaunchConfiguration('nav_params_file', default=str(package / 'config/fleet_navigation.yaml')))
+    # Costmap layer topics in fleet_navigation.yaml are relative (map_nav, scan)
+    # so a namespace applies -- but relative names resolve under the COSTMAP's
+    # namespace (/<ns>/global_costmap/map_nav, /<ns>/local_costmap/scan), where
+    # nothing publishes. Remap them onto the robot's /<ns>/map_nav and /<ns>/scan.
+    # Without this the fleet planner ran with no map and no lidar (2026-12-07).
+    planner_remaps, controller_remaps = costmap_remaps(namespace)
     actions = []
     if LaunchConfiguration('start_hardware').perform(context).lower() in ('true', '1'):
         base = Path(get_package_share_directory('linorobot2_bringup'))
@@ -57,10 +72,11 @@ def start(context):
         # Explicit nodes/remaps: do not run navigation_launch's direct cmd_vel_nav
         # connection between controller and smoother, or the authorization gate is bypassed.
         Node(package='nav2_planner', executable='planner_server', name='planner_server',
+             remappings=planner_remaps,
              parameters=[params, {'use_sim_time': LaunchConfiguration('sim')}], output='screen'),
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
              parameters=[params, {'use_sim_time': LaunchConfiguration('sim')}], output='screen',
-             remappings=[('cmd_vel', 'fleet/cmd_vel_requested')]),
+             remappings=[('cmd_vel', 'fleet/cmd_vel_requested')] + controller_remaps),
         Node(package='nav2_velocity_smoother', executable='velocity_smoother', name='velocity_smoother',
              parameters=[params, {'use_sim_time': LaunchConfiguration('sim')}], output='screen',
              remappings=[('cmd_vel', 'fleet/cmd_vel_authorized'), ('cmd_vel_smoothed', 'cmd_vel_smoothed')]),

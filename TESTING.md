@@ -819,3 +819,29 @@ fails all six for want of that path). Live 2026-12-06 (openTCS resending
 -0.471) is 0.159 m from the robot at (0.398, -0.489); limit arrival_tolerance_m
 0.120`, after two startup reasons (no map TF / odom stale) in the first
 second after the bridge started.
+
+## 32. Fleet costmaps had no map and no lidar (2026-12-07)
+
+`fleet_navigation.yaml` keeps costmap layer topics relative (`map_topic: map_nav`,
+`topic: scan`) so a namespace applies, but relative names resolve under the
+costmap node's namespace: the fleet planner subscribed to
+`/global_costmap/map_nav` and `/global_costmap/scan`, the controller to
+`/local_costmap/scan` -- all with no publisher. The fleet global costmap had no
+static map (no walls, no object boxes) and neither costmap saw the lidar; only
+the collision monitor (which resolves `scan` at the root) did.
+
+Fix: `fleet.launch.py` remaps `/<ns>/global_costmap/{map_nav,scan}` and
+`/<ns>/local_costmap/scan` onto `/<ns>/map_nav` and `/<ns>/scan`
+(`costmap_remaps()`); the YAML stays relative, so namespaced robots still work.
+Absolute `/map_nav` + `/scan` in the YAML would have broken `lab01`/`lab02`.
+
+```bash
+python3 -m pytest -q linorobot2_fleet_bridge/test/test_namespace_launch.py   # 10 passed
+ros2 topic info /map_nav -v | grep "Node name:"      # global_costmap + object_boxes
+ros2 topic info /scan -v | grep "Node name:"         # includes global_costmap, local_costmap
+```
+
+Pass: `/global_costmap/costmap` has the same size as `/map_nav`. Run 2026-12-07:
+both 296x536 @ 0.025 m, origin (-4.23, -7.61); `/global_costmap/map_nav`,
+`/global_costmap/scan`, `/local_costmap/scan` no longer exist. Before this fix
+the camera's object boxes (and the app's) never reached the fleet planner.

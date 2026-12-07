@@ -146,3 +146,13 @@ def test_bridge_can_be_supervised_without_changing_nav2_launch(tmp_path, monkeyp
     assert any(isinstance(action, ExecuteProcess) for action in actions)  # object_boxes feeds map_nav
     for executable in ("planner_server", "controller_server", "velocity_smoother", "collision_monitor"):
         assert nodes[executable].condition is None
+
+
+@pytest.mark.parametrize("namespace,prefix", [("", ""), ("lab01", "/lab01")])
+def test_costmap_layer_topics_reach_the_robot_topics(namespace, prefix):
+    # Relative layer topics resolve under the costmap node (/<ns>/global_costmap/map_nav,
+    # /<ns>/local_costmap/scan) where nothing publishes; the launch must remap them.
+    planner, controller = module.costmap_remaps(namespace)
+    assert (f"{prefix}/global_costmap/map_nav", f"{prefix}/map_nav") in planner
+    assert (f"{prefix}/global_costmap/scan", f"{prefix}/scan") in planner
+    assert controller == [(f"{prefix}/local_costmap/scan", f"{prefix}/scan")]
