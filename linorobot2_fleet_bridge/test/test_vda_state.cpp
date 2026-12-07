@@ -12,6 +12,21 @@ TEST(VdaState, BodyConvertsWithCoreGeneratedIntermediateHeader) {
   const nlohmann::json serialized=state;
   EXPECT_NO_THROW((void)serialized.get<vt::State>());
 }
+TEST(VdaState, ErrorDescriptionReachesTheServer) {
+  // Rejections carry their reason to the fleet server in errorDescription.
+  namespace vt=vda5050_core::types;
+  nlohmann::json payload=vt::State{};
+  for(const auto* key:{"headerId","timestamp","version","manufacturer","serialNumber"}) payload.erase(key);
+  payload["errors"]=nlohmann::json::array({{{"errorType","ORDER_REJECTED"},{"errorLevel","FATAL"},
+    {"errorDescription","First node P-START at (0.556, -0.471) is 0.157 m from the robot"}}});
+  const auto state=fleet::state_from_payload(payload);
+  ASSERT_EQ(state.errors.size(),1u);
+  EXPECT_EQ(state.errors[0].error_description.value_or(""),
+            "First node P-START at (0.556, -0.471) is 0.157 m from the robot");
+  const nlohmann::json out=state;
+  EXPECT_EQ(out.at("errors").at(0).at("errorDescription"),
+            "First node P-START at (0.556, -0.471) is 0.157 m from the robot");
+}
 TEST(VdaState, InvalidPlaceholderCannotPreventPublishingStateBody) {
   namespace vt=vda5050_core::types;
   nlohmann::json payload=vt::State{};

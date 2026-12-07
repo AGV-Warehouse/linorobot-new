@@ -80,7 +80,15 @@ private:
   void receive_actions(const Json& actions);
   void publish_state();
   void connection(bool online);
-  void stop_fault(const std::string& code);
+  void stop_fault(const std::string& code,const std::string& detail="");
+  // Rejections are logged with their reason (never silently): distinct
+  // (code, orderId, updateId, reason) at once, identical repeats summarised
+  // every 30 s with a count, since a fleet server may resend every second.
+  void log_rejection(const std::string& code,const Json& raw,const std::string& reason);
+  std::string not_ready_reason() const;
+  std::string error_detail_, error_detail_for_, last_reject_key_;  // detail is only valid while error_==error_detail_for_
+  rclcpp::Time last_reject_log_{0,0,RCL_ROS_TIME};
+  unsigned reject_repeats_=0;
   void log_event(const std::string& category,const std::string& code,const Json& fields=Json::object());
   void action_state(const std::string& id,const std::string& type,const std::string& status,const std::string& reason="",bool deadline=true);
   // Starts/advances typed actions of the last reached node; true while they still block motion.

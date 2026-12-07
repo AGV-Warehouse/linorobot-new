@@ -126,11 +126,13 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   // Validate with the pinned VDA types, but retain raw optional fields for profile rejection.
   const auto prefix="uagv/v2/"+manufacturer_+"/"+serial_+"/";
   transport_->subscribe(prefix+"order",[this](auto,auto payload){enqueue([this,payload]{
-    try{const Json raw=Json::parse(payload);(void)raw.get<vt::Order>();receive_order(raw);}
-    catch(const std::exception&){stop_fault("ORDER_REJECTED");}});},0);
+    Json raw;
+    try{raw=Json::parse(payload);(void)raw.get<vt::Order>();receive_order(raw);}
+    catch(const std::exception& e){log_rejection("ORDER_REJECTED",raw,e.what());stop_fault("ORDER_REJECTED",e.what());}});},0);
   transport_->subscribe(prefix+"instantActions",[this](auto,auto payload){enqueue([this,payload]{
-    try{const Json raw=Json::parse(payload);validate_instant_actions(raw);receive_actions(raw);}
-    catch(const std::exception&){stop_fault("ACTION_REJECTED");}});},0);
+    Json raw;
+    try{raw=Json::parse(payload);validate_instant_actions(raw);receive_actions(raw);}
+    catch(const std::exception& e){log_rejection("ACTION_REJECTED",raw,e.what());stop_fault("ACTION_REJECTED",e.what());}});},0);
   protocol_->connect(); connected_=protocol_->connected();
   timer_=create_wall_timer(std::chrono::milliseconds(50),[this]{tick();});
   log_event("system","BRIDGE_STARTED",{{"profile","linorobot-straight/1.0"},{"commissioned",commissioned_}});
@@ -145,12 +147,42 @@ void BridgeNode::log_event(const std::string& category,const std::string& code,c
     {"timestampUnixNs",now().nanoseconds()},{"orderId",book_->order.value("orderId",std::string(""))},{"fields",fields}};
   RCLCPP_INFO(get_logger(),"%s",value.dump().c_str());
 }
-void BridgeNode::stop_fault(const std::string& code) {
+void BridgeNode::log_rejection(const std::string& code,const Json& raw,const std::string& reason) {
+  const auto id=raw.is_object()?raw.value("orderId",raw.value("headerId",Json()).dump()):std::string("unparsed");
+  const auto update=raw.is_object()&&raw.contains("orderUpdateId")?raw.at("orderUpdateId").dump():std::string("");
+  const auto key=code+"|"+id+"|"+update+"|"+reason;
+  const auto t=now();
+  if(key==last_reject_key_ && (t-last_reject_log_).seconds()<30.0) {++reject_repeats_;return;}
+  log_event("protocol",code+"_REASON",{{"reason",reason},{"rejectedOrderId",id},{"orderUpdateId",update},
+                                      {"repeatsSinceLastLog",reject_repeats_}});
+  last_reject_key_=key;last_reject_log_=t;reject_repeats_=0;
+}
+std::string BridgeNode::not_ready_reason() const {
+  std::vector<std::string> why;
+  auto age=[](auto at){return std::chrono::duration<double>(RobotState::Clock::now()-at).count();};
+  if(!commissioned_) why.push_back("not commissioned (commissioned: false)");
+  if(!connected_) why.push_back("MQTT not connected");
+  if(!localize_action_.is_null()) why.push_back("initPosition still running");
+  if(!robot_.localized) why.push_back("no fresh map->base_footprint TF (AMCL not localized?)");
+  if(!robot_.battery) why.push_back("no valid battery_state");
+  else if(age(robot_.battery_at)>max_age_) why.push_back("battery_state stale");
+  if(robot_.e_stop.empty()) why.push_back("no valid fleet/safety_state");
+  else if(!robot_.safety_ok) why.push_back("safety not OK (eStop "+robot_.e_stop+(robot_.field_violation?", field violation)":")"));
+  else if(age(robot_.safety_at)>max_age_) why.push_back("fleet/safety_state stale");
+  if(age(robot_.velocity_at)>max_age_) why.push_back("odom stale");
+  std::string out;for(const auto& w:why) out+=(out.empty()?"":"; ")+w;
+  return out.empty()?"ready":out;
+}
+void BridgeNode::stop_fault(const std::string& code,const std::string& detail) {
   output_->publish(geometry_msgs::msg::Twist());if(nav_->busy()) nav_->cancel();
   const bool changed=!book_->blocked || error_.empty();
   book_->blocked=true;book_->paused=true;
   // Preserve the first fault until reconciliation; avoid cascaded fault log storms.
-  if(changed) {error_=code;logged_fault_=code;book_->persist();log_event(fault_category(code),code);}
+  // Same latched code again (e.g. the server resending a rejected order):
+  // keep the latch, but report the LATEST reason to the server.
+  if(!changed && code==error_ && !detail.empty()) {error_detail_=detail;error_detail_for_=code;}
+  if(changed) {error_=code;error_detail_=detail;error_detail_for_=code;logged_fault_=code;book_->persist();
+    log_event(fault_category(code),code,detail.empty()?Json::object():Json{{"reason",detail}});}
 }
 void BridgeNode::connection(bool on) {
   vt::Connection c{};c.connection_state=on?vt::ConnectionState::ONLINE:vt::ConnectionState::OFFLINE;
@@ -159,7 +191,8 @@ void BridgeNode::connection(bool on) {
 void BridgeNode::receive_order(const Json& order) {
   if(order.at("manufacturer")!=manufacturer_ || order.at("serialNumber")!=serial_ || order.at("version")!="2.0.0")
     throw std::invalid_argument("Order identity/version mismatch");
-  if(!commissioned_ || !connected_ || !localize_action_.is_null() || !robot_.ready(max_age_)) throw std::invalid_argument("Robot not commissioned/ready");
+  if(!commissioned_ || !connected_ || !localize_action_.is_null() || !robot_.ready(max_age_))
+    throw std::invalid_argument("Robot not commissioned/ready: "+not_ready_reason());
   if(std::any_of(book_->actions.begin(),book_->actions.end(),[](const auto& a){return a.at("actionType")=="cancelOrder" && a.at("actionStatus")=="RUNNING";}))
     throw std::invalid_argument("Cancellation must complete before a new order/update");
   if(order.at("nodes").empty()) throw std::invalid_argument("Empty order");
@@ -180,8 +213,14 @@ void BridgeNode::receive_order(const Json& order) {
   }
   if(book_->order.empty()) {
     const auto start=node_pose(order.at("nodes").front());
-    if(std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y)>tolerance_)
-      throw std::invalid_argument("First node is not current position");
+    const double off=std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y);
+    if(off>tolerance_) {
+      char msg[256];
+      std::snprintf(msg,sizeof msg,"First node %s at (%.3f, %.3f) is %.3f m from the robot at (%.3f, %.3f); "
+        "limit arrival_tolerance_m %.3f",order.at("nodes").front().value("nodeId",std::string("?")).c_str(),
+        start.x,start.y,off,robot_.pose.x,robot_.pose.y,tolerance_);
+      throw std::invalid_argument(msg);
+    }
   }
   book_->accept(order,map_);error_.clear();log_event("execution","ORDER_ACCEPTED",{{"orderUpdateId",order.at("orderUpdateId")}});
 }
@@ -449,7 +488,10 @@ void BridgeNode::publish_state() {
   }
   Json errors=Json::array();
   if(!error_.empty() || !robot_.ready(max_age_) || !commissioned_ || book_->blocked)
-    errors.push_back({{"errorType",error_.empty()?"ROBOT_NOT_READY":error_},{"errorLevel","FATAL"}});
+    errors.push_back({{"errorType",error_.empty()?"ROBOT_NOT_READY":error_},{"errorLevel","FATAL"},
+      // Why, for the fleet server/portal (VDA5050 errorDescription).
+      {"errorDescription",!error_.empty()?(error_detail_for_==error_ && !error_detail_.empty()?error_detail_:error_):
+        (book_->blocked?"Blocked after (re)start: run fleet/reconcile on the robot":not_ready_reason())}});
   Json state={{"orderId",book_->order.value("orderId",std::string(""))},{"orderUpdateId",book_->order.value("orderUpdateId",0)},
     {"lastNodeId",book_->last_node},{"lastNodeSequenceId",book_->last_sequence},
     {"nodeStates",nodes},{"edgeStates",edges},{"driving",!robot_.stopped()}, {"paused",book_->paused},
