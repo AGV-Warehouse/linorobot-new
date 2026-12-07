@@ -41,10 +41,13 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   charging_timeout_=declare_parameter("charging_timeout_s",30.0);
   if(!std::isfinite(charging_timeout_) || charging_timeout_<=0) throw std::invalid_argument("Invalid charging timeout");
   const auto width=declare_parameter("centre_corridor_half_width",0.15);
+  rejoin_radius_=declare_parameter("rejoin_radius_m",0.6);
+  rejoin_corridor_=declare_parameter("rejoin_corridor_half_width_m",0.3);
   if(!std::isfinite(max_age_+tolerance_+width+max_speed_+max_turn_+navigation_timeout_+max_acceleration_+max_deceleration_+
                     initial_pose_covariance_xy_+initial_pose_covariance_yaw_) ||
      max_age_<=0 || tolerance_<=0 || width<=tolerance_ || max_speed_<=0 || max_turn_<=0 || navigation_timeout_<=0 ||
-     max_acceleration_<=0 || max_deceleration_<=0 || initial_pose_covariance_xy_<=0 || initial_pose_covariance_yaw_<=0)
+     max_acceleration_<=0 || max_deceleration_<=0 || initial_pose_covariance_xy_<=0 || initial_pose_covariance_yaw_<=0 ||
+     !std::isfinite(rejoin_radius_+rejoin_corridor_) || rejoin_radius_<tolerance_ || rejoin_corridor_<=tolerance_)
     throw std::invalid_argument("Invalid motion/sensor limits");
   auto path=declare_parameter("journal_path",std::string(""));
   if(path.empty()) path=environment("HOME")+"/.ros/linorobot2_fleet/"+serial_+"/execution.sqlite";
@@ -214,15 +217,22 @@ void BridgeNode::receive_order(const Json& order) {
   if(book_->order.empty()) {
     const auto start=node_pose(order.at("nodes").front());
     const double off=std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y);
-    if(off>tolerance_) {
+    if(start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Reject) {
       char msg[256];
       std::snprintf(msg,sizeof msg,"First node %s at (%.3f, %.3f) is %.3f m from the robot at (%.3f, %.3f); "
-        "limit arrival_tolerance_m %.3f",order.at("nodes").front().value("nodeId",std::string("?")).c_str(),
-        start.x,start.y,off,robot_.pose.x,robot_.pose.y,tolerance_);
+        "limit rejoin_radius_m %.3f",order.at("nodes").front().value("nodeId",std::string("?")).c_str(),
+        start.x,start.y,off,robot_.pose.x,robot_.pose.y,rejoin_radius_);
       throw std::invalid_argument(msg);
     }
   }
+  const bool fresh=book_->order.empty();
   book_->accept(order,map_);error_.clear();log_event("execution","ORDER_ACCEPTED",{{"orderUpdateId",order.at("orderUpdateId")}});
+  if(fresh) {
+    const auto start=node_pose(order.at("nodes").front());
+    const double off=std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y);
+    if(start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Rejoin)
+      log_event("execution","ORDER_REJOIN",{{"nodeId",order.at("nodes").front().value("nodeId",std::string(""))},{"distance",off}});
+  }
 }
 void BridgeNode::action_state(const std::string& id,const std::string& type,const std::string& status,const std::string& reason,bool deadline) {
   if(status=="RUNNING" && deadline) action_deadlines_[id]=RobotState::Clock::now()+std::chrono::seconds(10);
@@ -400,8 +410,17 @@ void BridgeNode::tick() {
     const auto target=book_->next();
     if(!target.is_null()) {
       auto pose=node_pose(target);
-      if(book_->index==0 && robot_.stopped() && std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y)<=tolerance_) book_->complete();
-      else if(book_->index==0) {book_->blocked=true;error_="START_NODE_POSITION_CHANGED";book_->persist();}
+      if(book_->index==0) {
+        // First node not reached yet: on it (and stopped) -> reached; within
+        // rejoin_radius_ -> approach leg onto it (once per order); else blocked.
+        const double off=std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y);
+        const auto order_id=book_->order.value("orderId",std::string(""));
+        const bool approached=!order_id.empty() && approach_order_id_==order_id;
+        if(off<=tolerance_ && robot_.stopped()) book_->complete();
+        else if(off<=tolerance_ && approached) {}  // approach arrived: wait until stopped
+        else if(!approached && start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Rejoin) start_approach(target,off);
+        else {book_->blocked=true;error_=approached?"NAVIGATION_FAILED":"START_NODE_POSITION_CHANGED";book_->persist();}
+      }
       else {
         const auto& edge=book_->order.at("edges")[book_->index-1];
         edge_speed_=std::min(max_speed_,edge.value("maxSpeed",max_speed_));
@@ -427,6 +446,34 @@ void BridgeNode::tick() {
     // VDA 2.0 requires numeric battery/safety fields. Do not publish fabricated healthy values.
     if(robot_.battery && !robot_.e_stop.empty()) {if(!online_) connection(true);publish_state();}
   }
+}
+void BridgeNode::start_approach(const Json& node,double distance) {
+  // Approach leg onto the first node. Same Nav2Executor as an edge: the cmd_vel
+  // gate authorizes it like an edge (executing() + guard), pause/cancel/sensor
+  // age/e-stop/collision monitor all apply. Only the corridor differs: a capsule
+  // along robot -> node, since the robot starts off the edge line.
+  const auto& nodes=book_->order.at("nodes");
+  const auto node_at=node_pose(node);
+  const bool has_theta=node.at("nodePosition").contains("theta");
+  Pose second{};const bool has_second=nodes.size()>1;
+  if(has_second) second=node_pose(nodes[1]);
+  const auto goal=approach_target(robot_.pose,node_at,has_theta,has_second?&second:nullptr);
+  const auto& edges=book_->order.at("edges");
+  const Json first_edge=edges.empty()?Json::object():edges[0];
+  edge_speed_=std::min(max_speed_,first_edge.value("maxSpeed",max_speed_));
+  // Turning onto the node is the point of the approach, so the first edge's
+  // rotationAllowed=false does not apply here; its maxRotationSpeed does.
+  edge_turn_=std::min(max_turn_,first_edge.value("maxRotationSpeed",max_turn_));
+  approach_order_id_=book_->order.value("orderId",std::string(""));
+  guard_->authorize(robot_.pose,goal,rejoin_corridor_);
+  log_event("execution","APPROACH_STARTED",{{"nodeId",node.value("nodeId",std::string(""))},{"distance",distance}});
+  if(charging_requested_) request_charging(false);
+  navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(navigation_timeout_*1000));
+  if(!nav_->start(goal,[this,goal,id=node.value("nodeId",std::string(""))](bool ok){
+    if(ok && robot_.ready(max_age_) && std::hypot(goal.x-robot_.pose.x,goal.y-robot_.pose.y)<=tolerance_)
+      log_event("execution","APPROACH_ARRIVED",{{"nodeId",id}});  // tick() marks it reached once stopped
+    else {book_->blocked=true;error_="NAVIGATION_FAILED";book_->persist();}
+  })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}
 }
 bool BridgeNode::run_node_actions() {
   const auto pending=book_->pending_node_actions();

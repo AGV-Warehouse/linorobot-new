@@ -845,3 +845,46 @@ Pass: `/global_costmap/costmap` has the same size as `/map_nav`. Run 2026-12-07:
 both 296x536 @ 0.025 m, origin (-4.23, -7.61); `/global_costmap/map_nav`,
 `/global_costmap/scan`, `/local_costmap/scan` no longer exist. Before this fix
 the camera's object boxes (and the app's) never reached the fleet planner.
+
+## 33. Rejoin the route at order start + rotation counts as progress (2026-12-07)
+
+**Rejoin.** New bridge parameters `rejoin_radius_m` (0.6) and
+`rejoin_corridor_half_width_m` (0.3). Distance `d` from the AMCL pose to the
+first node at order arrival: `d <= arrival_tolerance_m` runs as before;
+`arrival_tolerance_m < d <= rejoin_radius_m` accepts (`ORDER_REJOIN` event) and
+starts with an approach leg; farther is rejected (`ORDER_REJECTED_REASON` names
+`rejoin_radius_m`). `rejoin_radius_m: <arrival_tolerance_m>` restores the old
+behaviour.
+
+Approach leg (`BridgeNode::start_approach`): same `Nav2Executor` as an edge
+(`compute_path_to_pose` -> `follow_path`), so the cmd_vel gate, pause/cancel,
+sensor-age, e-stop and collision monitor apply unchanged; the route guard is a
+capsule from the robot to the node of `rejoin_corridor_half_width_m` instead of
+the edge corridor. Goal heading: the node's theta, else facing the second node,
+else robot -> node. Speed: the first edge's `maxSpeed` / `maxRotationSpeed`
+capped by `max_speed`/`max_turn` (`rotationAllowed` is not applied: turning onto
+the node is the approach). Arrival = within `arrival_tolerance_m` and stopped ->
+the existing first-node completion (`lastNodeId`, `lastNodeSequenceId`, node
+leaves `nodeStates`), then edges as normal. During the approach the state shows
+`driving` from odometry, the old `lastNodeId` and the first node in `nodeStates`.
+Failures: planning failure / path outside the capsule / arriving off the node ->
+`NAVIGATION_FAILED`; overrun -> `NAVIGATION_TIMEOUT` (as mid-edge). One approach
+per order: a second miss blocks with `NAVIGATION_FAILED`.
+
+**Progress checker.** `fleet_navigation.yaml` now uses
+`nav2_controller::PoseProgressChecker` (`required_movement_angle: 0.3`): the
+SimpleProgressChecker ignored turning, so `fleet-97f3fb29...` (an 80 deg turn at
+0.25 rad/s) failed with "Failed to make progress" after 8 s.
+
+Unit tests (run binaries with `LD_LIBRARY_PATH=$HOME/.local/vda5050/lib`):
+`Rejoin.StartDecisionBands`, `Rejoin.ApproachHeadingThetaThenSecondNodeThenRobotToNode`,
+`Route.ApproachLegUsesItsOwnCapsuleWidth`; 34 gtests + 10 launch tests pass.
+Deployed 2026-12-07: controller logs `PoseProgressChecker`, bridge
+`rejoin_radius_m` = 0.6. NOT yet run on the robot (needs dispatch from the fleet
+side with the gateway's `start_offset_limit_m` raised to 0.6):
+1. robot ~0.3 m off a node, dispatch -> `ORDER_REJOIN`, `APPROACH_STARTED`,
+   `APPROACH_ARRIVED`, node reached, edges run;
+2. ~0.8 m off -> rejected (`limit rejoin_radius_m 0.600`) or refused by the gateway;
+3. `cancelOrder` during the approach -> robot stops, order ends, no fault;
+4. object blocking the approach -> `NAVIGATION_FAILED` before/without leaving
+   free space (planner fails or the path leaves the capsule).

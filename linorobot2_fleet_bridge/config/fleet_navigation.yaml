@@ -72,9 +72,13 @@ controller_server:
     controller_plugins:
     - FollowPath
     use_realtime_priority: false
+    # PoseProgressChecker: turning in place counts as progress too. The Simple
+    # checker needs 0.1 m of travel in 8 s, so any order starting with a turn
+    # of more than ~90 deg at 0.25 rad/s failed (fleet-97f3fb29..., 2026-12-07).
     progress_checker:
-      plugin: nav2_controller::SimpleProgressChecker
+      plugin: nav2_controller::PoseProgressChecker
       required_movement_radius: 0.1
+      required_movement_angle: 0.3
       movement_time_allowance: 8.0
     general_goal_checker:
       stateful: true
