@@ -309,6 +309,7 @@ collision_monitor:
     stop_pub_timeout: 2.0
     polygons:
     - FootprintApproach
+    - CameraStop
     FootprintApproach:
       type: polygon
       action_type: approach
@@ -318,13 +319,38 @@ collision_monitor:
       min_points: 6
       visualize: true
       enabled: true
+      sources_names: [scan]
+    # Camera stop zone: front edge of the footprint (x 0.275) to 0.35 m ahead,
+    # 0.6 m wide. Catches what the lidar plane misses (table tops, stool
+    # seats). FootprintApproach stops ~2.5 cm before contact at 0.05 m/s,
+    # closer than the D435i can measure (~0.2 m), so the camera needs its own
+    # zone. Camera points = depth pixels inside detector boxes
+    # (object_detector.py, camera.launch.py).
+    CameraStop:
+      type: polygon
+      action_type: stop
+      points: "[[0.625, 0.30], [0.625, -0.30], [0.275, -0.30], [0.275, 0.30]]"
+      min_points: 4
+      visualize: true
+      enabled: true
+      sources_names: [camera]
     observation_sources:
     - scan
+    - camera
     scan:
       type: scan
       topic: scan
       min_height: 0.15
       max_height: 2.0
+      enabled: true
+    # Fail-safe: no camera cloud for source_timeout (1 s) = robot stops, so
+    # camera.launch.py must run for any fleet motion. Heights are in
+    # base_footprint: above floor noise, below the robot's 0.35 m + margin.
+    camera:
+      type: pointcloud
+      topic: detections/points
+      min_height: 0.03
+      max_height: 0.6
       enabled: true
     enable_stamped_cmd_vel: false
 docking_server:
