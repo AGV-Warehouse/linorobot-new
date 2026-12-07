@@ -167,3 +167,7 @@ Each of these cost real time; check them first next time.
   wall's inflation and no plan exists. `python3 scan_map_fit.py` scored 34%
   of scan points on map walls. Fix: **Set Pose** at the true position, check
   the score rises, then resend the goal. Do not tune the planner for this.
+  Well-localized reference (2026-12-06, map_new, robot hand-moved then pose
+  set; centre on free space): **65%**. Also: AMCL silently rejects an
+  /initialpose whose quaternion is not unit length ("Received initialpose
+  message is malformed") -- don't hand-copy rounded TF quaternions.

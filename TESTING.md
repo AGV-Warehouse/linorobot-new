@@ -811,6 +811,7 @@ scan/footprint/cloud, 0.05 m/s commanded): empty cloud passes 0.05; object
 0.15 m ahead of the front edge -> 0.0; object 1.25 m ahead passes; floor-height
 points ignored; cloud stopped -> 0.0 after 1 s. Live: cloud 8 Hz, subscribed by
 the fleet collision_monitor (active); 94 real points 1.65-2.39 m ahead, none in
-the zone. Heights read 0.40-1.03 m with the placeholder cam_z 0.30 (camera is
-really ~0.1 m up): measure the mount before relying on the height limits.
+the zone. Mount then measured (0.30 m high, x 0.075, 15 deg down; HARDWARE.md):
+floor pixels 0.6-0.9 m ahead project to -0.6..-1.3 cm, so the 0.03-0.6 m
+height band is trustworthy.
 Not yet done: a live stop with the robot driving (needs safe-to-move).

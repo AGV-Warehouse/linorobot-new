@@ -103,8 +103,12 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   at USB 2 speed (through a hub, port 1-2.4): color/depth deliver ~9-11 fps at
   640x480 and the IMU (HID) fails to start. A direct USB 3 port with a USB 3
   cable fixes both.
-- Mount offset (`base_footprint -> camera_link`) is NOT measured yet;
-  `camera.launch.py` defaults (x 0.25, z 0.30) are placeholders.
+- Mount (`base_footprint -> camera_link`, `camera.launch.py` defaults),
+  measured by hand 2026-12-06: 0.30 m high, 0.20 m behind the front edge
+  (x = 0.075 m from the rotation centre), pitched 15 deg down (0.2618 rad).
+  Check: floor pixels 0.6-0.9 m ahead project to -0.6..-1.3 cm height. The
+  bottom image rows see the robot's own front (0.22 m ahead, 0.20 m high),
+  behind the collision monitor's camera zone (starts at x 0.275).
 
 ## Flashing
 
