@@ -730,3 +730,43 @@ Known limits: COCO classes only (doors and white panels read as
 `refrigerator`; restrict with the `classes` parameter); the D435i IMU does not
 start on USB 2 (unused). TensorRT/CUDA for the GPU path
 is installed as above.
+
+## 27. Camera objects in the planning map (things the lidar misses)
+
+What changed: `object_detector.py` now keeps confirmed STATIC objects
+(furniture, boxes, bottles...) on the map while the robot looks away, and only
+forgets one after `miss_limit` (10) frames in which its spot was in view,
+unoccluded by the depth image, and it was not detected. Dynamic classes
+(people, animals, vehicles) are tracked and labelled but never stamped and
+still expire 30 s after the last sighting. Footprints of static objects (a
+square of the object's width, min 0.2 m, 5 cm grid) go out latched on
+`/detected_object_boxes` at most every 2 s and only on change;
+`object_boxes.py` stamps them into `/map_nav` next to the operator app's boxes
+(each source replaces only its own list), so both the normal and the fleet
+global costmap plan around them. Skipped: objects whose bottom is above
+`max_obstacle_bottom` (0.6 m) and `map_exclude` classes (default
+`refrigerator`, what white doors get labelled here: stamping one would close a
+doorway). The map page on :8000 draws the stamped boxes in orange and labels
+every tracked object. The local costmap is unchanged (lidar only), so this
+steers the PLANNER around the object; it is not a close-range safety stop.
+
+```bash
+python3 linorobot2_bringup/scripts/object_detector.py --selftest     # PASS
+python3 linorobot2_navigation/scripts/object_boxes.py --selftest     # PASS
+ros2 topic echo /detected_object_boxes --once --qos-durability transient_local
+```
+
+Pass criteria (robot localized, `camera.launch.py` + navigation running):
+put a chair/box the lidar cannot see well (e.g. table, stool) in view; within a
+few seconds the detector logs `1 camera objects in the planning map`,
+object_boxes logs `1 object boxes from the camera`, the map page shows an orange
+box there, and a goal behind it plans around it. Turn the robot away: the box
+stays. Remove the object and look at the spot: the box disappears in ~2 s.
+
+Run 2026-12-06: both selftests PASS. Isolated (ROS_DOMAIN_ID=77, fake map):
+`/map_nav` went 0 -> 100 (app box) -> 200 (app + camera box) -> 100 after the
+camera list was cleared; the map page's meta.json carried the camera box and a
+`chair` label. Live on the robot (map_frame:=base_footprint, because the Nucleo
+was off USB so there was no odom/map): YOLOX-s TensorRT 7.8 Hz, one object
+~2 m ahead published as a 0.7 m box. Not yet checked: map frame, planning
+around it, forgetting when the object is removed.

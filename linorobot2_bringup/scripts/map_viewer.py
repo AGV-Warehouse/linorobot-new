@@ -40,6 +40,11 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
 from nav_msgs.msg import OccupancyGrid, Path
+from std_msgs.msg import Float32MultiArray
+try:  # camera objects are optional; the viewer works without vision_msgs
+    from vision_msgs.msg import Detection3DArray
+except ImportError:
+    Detection3DArray = None
 from geometry_msgs.msg import PoseWithCovarianceStamped
 
 PORT = 8000
@@ -58,6 +63,9 @@ class MapRenderer(Node):
         self._seq = 0       # bumps on every new map so the browser knows to reload
         self._slam_pose_time = 0.0
         self._plan = None       # [[x,y], ...] downsampled current global plan
+        self._cam_boxes = []    # [[xmin,ymin,xmax,ymax], ...] stamped into /map_nav
+        self._cam_objects = []  # [[x, y, label], ...] tracked by the camera
+        self._cam_time = 0.0
         self._goal = None       # (x, y, yaw) = last pose of the current plan
         self._plan_time = 0.0   # monotonic time of the last /plan message
 
@@ -88,6 +96,13 @@ class MapRenderer(Node):
         # (republished ~1 Hz while a goal is active). Rendered on the page as
         # a path line with a blue footprint at the destination.
         self.create_subscription(Path, '/plan', self._on_plan, 10)
+        # Camera objects (object_detector.py): the footprints it stamps into
+        # the planning map (latched) and the labelled tracked objects.
+        self.create_subscription(Float32MultiArray, '/detected_object_boxes',
+                                 self._on_cam_boxes, map_qos)
+        if Detection3DArray is not None:
+            self.create_subscription(Detection3DArray, '/detected_objects',
+                                     self._on_cam_objects, 10)
         # RViz-less "2D Pose Estimate": the web page can publish /initialpose
         # so AMCL can be (re)localized from the browser.
         self._initpose_pub = self.create_publisher(
@@ -122,6 +137,21 @@ class MapRenderer(Node):
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         with self._lock:
             self._pose = (p.x, p.y, yaw)
+
+    def _on_cam_boxes(self, msg):
+        d = list(msg.data)
+        boxes = [[round(v, 3) for v in d[i:i + 4]] for i in range(0, len(d) - len(d) % 4, 4)]
+        with self._lock:
+            self._cam_boxes = boxes[:500]
+
+    def _on_cam_objects(self, msg):
+        objs = []
+        for det in msg.detections[:200]:
+            label = det.results[0].hypothesis.class_id if det.results else '?'
+            p = det.bbox.center.position
+            objs.append([round(p.x, 3), round(p.y, 3), label])
+        with self._lock:
+            self._cam_objects, self._cam_time = objs, time.monotonic()
 
     def _on_plan(self, msg):
         if not msg.poses:
@@ -209,10 +239,15 @@ class MapRenderer(Node):
             plan, goal = None, None
             if self._plan and time.monotonic() - self._plan_time < 15.0:
                 plan, goal = self._plan, list(self._goal)
+            # Labels go stale 5 s after the detector stops; the map boxes are
+            # latched and stay, since Nav2 keeps planning around them.
+            objects = self._cam_objects if time.monotonic() - self._cam_time < 5.0 else []
             return json.dumps({'res': res, 'ox': ox, 'oy': oy, 'w': w, 'h': h,
                                'upscale': UPSCALE, 'half': ROBOT_HALF,
                                'seq': self._seq, 'pose': pose,
-                               'plan': plan, 'goal': goal}).encode()
+                               'plan': plan, 'goal': goal,
+                               'boxes': self._cam_boxes,
+                               'objects': objects}).encode()
 
     @staticmethod
     def _placeholder_png():
@@ -285,6 +320,20 @@ path in <span style="color:#3c6">green</span></h3>
    const ctx = cv.getContext('2d');
    ctx.clearRect(0, 0, cv.width, cv.height);
    if(!meta || !meta.w || !img.naturalWidth) return;
+   // Camera objects: orange = stamped into the planning map (Nav2 routes
+   // around them); labels for everything the camera is tracking.
+   (meta.boxes || []).forEach(b=>{
+     const [x0, y0] = toPx(b[0], b[3], r), [x1, y1] = toPx(b[2], b[1], r);
+     ctx.fillStyle = 'rgba(255,140,0,0.35)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+     ctx.strokeStyle = '#f80'; ctx.lineWidth = 2; ctx.setLineDash([]);
+     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+   });
+   ctx.font = '12px sans-serif';
+   (meta.objects || []).forEach(o=>{
+     const [px, py] = toPx(o[0], o[1], r);
+     ctx.fillStyle = '#f80'; ctx.beginPath(); ctx.arc(px, py, 3, 0, 7); ctx.fill();
+     ctx.fillStyle = '#000'; ctx.fillText(o[2], px + 5, py - 5);
+   });
    // Planned path (green line), from Nav2's /plan.
    if(meta.plan && meta.plan.length > 1){
      ctx.strokeStyle = '#3c6'; ctx.lineWidth = 2;

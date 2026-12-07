@@ -255,20 +255,34 @@ def quat_rotate(q, p):
 
 # --------------------------------------------------------------- tracker ---
 
+# Things that move by themselves: tracked and shown, but never stamped into the
+# planning map, and forgotten after forget_s like before.
+DYNAMIC_CLASSES = frozenset((
+    'person', 'bicycle', 'car', 'motorcycle', 'bus', 'train', 'truck',
+    'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear',
+    'zebra', 'giraffe'))
+
+
 class Tracker:
     """Merges detections of the same class within `gate` metres into one
-    map-frame object. An object is CONFIRMED after `min_hits` sightings and
-    dropped after `forget_s` seconds without one. Positions are an EMA, so a
-    noisy depth reading moves the object a little, not all the way."""
+    map-frame object. An object is CONFIRMED after `min_hits` sightings.
+    Positions are an EMA, so a noisy depth reading moves it a little.
 
-    def __init__(self, gate=0.6, min_hits=3, forget_s=30.0, alpha=0.3):
+    Forgetting: dynamic classes (people, animals, vehicles) are dropped
+    `forget_s` after their last sighting. Static objects stay on the map while
+    the robot looks elsewhere; they are dropped only after `miss_limit`
+    frames in which their spot was in view, unoccluded, and they were NOT
+    detected (see missed())."""
+
+    def __init__(self, gate=0.6, min_hits=3, forget_s=30.0, alpha=0.3, miss_limit=10):
         self.gate, self.min_hits = gate, min_hits
-        self.forget_s, self.alpha = forget_s, alpha
-        self.objects = []  # dicts: id, cls, x, y, z, size, score, hits, seen
+        self.forget_s, self.alpha, self.miss_limit = forget_s, alpha, miss_limit
+        self.objects = []  # dicts: id, cls, x, y, z, size, score, hits, seen, misses, dynamic
         self.next_id = 1
 
     def update(self, dets, now):
-        """dets: list of (cls, x, y, z, size, score) in the map frame."""
+        """dets: list of (cls, x, y, z, size, score) in the map frame.
+        Returns the ids matched this frame."""
         used = set()
         for cls, x, y, z, size, score in sorted(dets, key=lambda d: -d[5]):
             best, best_d = None, self.gate
@@ -280,7 +294,8 @@ class Tracker:
                     best, best_d = o, d
             if best is None:
                 best = {'id': self.next_id, 'cls': cls, 'x': x, 'y': y, 'z': z,
-                        'size': size, 'score': score, 'hits': 0}
+                        'size': size, 'score': score, 'hits': 0, 'misses': 0,
+                        'dynamic': cls in DYNAMIC_CLASSES}
                 self.next_id += 1
                 self.objects.append(best)
             else:
@@ -290,12 +305,63 @@ class Tracker:
                 best['size'] = tuple(s + a * (n - s) for s, n in zip(best['size'], size))
                 best['score'] = max(score, best['score'] * 0.95)
             best['hits'] += 1
+            best['misses'] = 0
             best['seen'] = now
             used.add(best['id'])
-        self.objects = [o for o in self.objects if now - o['seen'] <= self.forget_s]
+        self.objects = [o for o in self.objects
+                        if not (o['dynamic'] or o['hits'] < self.min_hits)
+                        or now - o['seen'] <= self.forget_s]
+        return used
+
+    def missed(self, ids):
+        """`ids`: objects whose spot was checked in view this frame and found
+        empty. Static objects are dropped after miss_limit such frames."""
+        for o in self.objects:
+            if o['id'] in ids:
+                o['misses'] += 1
+        self.objects = [o for o in self.objects
+                        if o['dynamic'] or o['misses'] < self.miss_limit]
 
     def confirmed(self):
         return [o for o in self.objects if o['hits'] >= self.min_hits]
+
+    def map_boxes(self, min_size=0.2, max_bottom=0.6, exclude=()):
+        """Footprints of confirmed STATIC objects for the planning map:
+        [xmin, ymin, xmax, ymax, ...] in the map frame, rounded to 5 cm so
+        small EMA jitter does not republish the map. Objects whose bottom is
+        above `max_bottom` (wall TVs, shelves overhead) do not block the
+        robot and are skipped. The depth extent of an object is unknown from
+        one camera view, so the footprint is a square of its width."""
+        out = []
+        for o in self.confirmed():
+            if o['dynamic'] or o['cls'] in exclude:
+                continue
+            w, _, h = o['size']
+            if o['z'] - h / 2 > max_bottom:
+                continue
+            half = max(min_size, w) / 2
+            out += [round(v / 0.05) * 0.05 for v in
+                    (o['x'] - half, o['y'] - half, o['x'] + half, o['y'] + half)]
+        return out
+
+
+def in_view(p_cam, depth_m, fx, fy, cx, cy, max_range, margin=20, occl=0.3):
+    """Is a camera-optical-frame point visible in this frame? True if it
+    projects inside the image (with a pixel margin), within range, and the
+    depth there is not much closer than the point (else it is occluded or the
+    depth is invalid -> unknown -> False, so nothing gets forgotten)."""
+    x, y, z = p_cam
+    if not 0.3 < z < max_range:
+        return False
+    u, v = fx * x / z + cx, fy * y / z + cy
+    h, w = depth_m.shape
+    if not (margin <= u < w - margin and margin <= v < h - margin):
+        return False
+    patch = depth_m[int(v) - 3:int(v) + 4, int(u) - 3:int(u) + 4]
+    valid = patch[patch > 0.1]
+    if valid.size < 10:
+        return False
+    return float(np.median(valid)) >= z - occl
 
 
 # ------------------------------------------------------------ self-check ---
@@ -329,16 +395,44 @@ def selftest():
     s = math.sqrt(0.5)
     p = quat_rotate((0, 0, s, s), (1, 0, 0))
     assert abs(p[0]) < 1e-9 and abs(p[1] - 1) < 1e-9, p
-    # tracker: repeated sightings merge, confirm after min_hits, then expire
-    t = Tracker(min_hits=3, forget_s=5.0)
+    # tracker: repeated sightings merge, confirm after min_hits
+    t = Tracker(min_hits=3, forget_s=5.0, miss_limit=3)
     for i in range(3):
         t.update([('chair', 1.0 + 0.05 * i, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], i)
         assert len(t.objects) == 1
     assert len(t.confirmed()) == 1 and 1.0 < t.objects[0]['x'] < 1.1
     t.update([('chair', 3.0, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], 3)  # far: new one
     assert len(t.objects) == 2 and len(t.confirmed()) == 1
+    # a static object survives looking away; the unconfirmed one-off expires
     t.update([], 20)
+    assert [o['cls'] for o in t.objects] == ['chair'] and t.objects[0]['hits'] == 3
+    # map footprint: 0.5 m square around (~1.05, 2.0), on the 5 cm grid
+    b = t.map_boxes()
+    assert len(b) == 4 and abs(b[2] - b[0] - 0.5) < 1e-6 and abs(b[1] - 1.75) < 1e-6, b
+    assert t.map_boxes(exclude=('chair',)) == []
+    assert t.map_boxes(max_bottom=-1.0) == []          # floating: not an obstacle
+    # seen-empty in view: dropped after miss_limit frames, a hit resets it
+    cid = t.objects[0]['id']
+    t.missed({cid}); t.missed({cid})
+    t.update([('chair', 1.05, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], 21)
+    t.missed({cid}); t.missed({cid})
+    assert len(t.objects) == 1
+    t.missed({cid})
     assert t.objects == []
+    # dynamic: never stamped, forgotten after forget_s even unseen
+    for i in range(3):
+        t.update([('person', 0.0, 0.0, 0.8, (0.5, 0.5, 1.7), 0.9)], 30 + i)
+    assert len(t.confirmed()) == 1 and t.map_boxes() == []
+    t.missed({t.objects[0]['id']} )
+    t.update([], 40)
+    assert t.objects == []
+    # in_view: centred point at 2 m with matching depth is visible;
+    # behind something (depth 1 m) or out of range/image is not
+    d = np.full((480, 640), 2.0, np.float32)
+    assert in_view((0.0, 0.0, 2.0), d, 600, 600, 320, 240, 5.0)
+    assert not in_view((0.0, 0.0, 2.0), np.full((480, 640), 1.0, np.float32), 600, 600, 320, 240, 5.0)
+    assert not in_view((5.0, 0.0, 2.0), d, 600, 600, 320, 240, 5.0)
+    assert not in_view((0.0, 0.0, 6.0), d, 600, 600, 320, 240, 5.0)
     print('object_detector selftest: PASS')
 
 
@@ -375,6 +469,8 @@ def main():
                                  ObjectHypothesisWithPose)
     from visualization_msgs.msg import Marker, MarkerArray
     import tf2_ros
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from std_msgs.msg import Float32MultiArray
 
     class ObjectDetector(Node):
         def __init__(self):
@@ -392,7 +488,16 @@ def main():
             self.classes = {c for c in classes if c}
             self.tracker = Tracker(gate=p('track_gate', 0.6).value,
                                    min_hits=p('min_hits', 3).value,
-                                   forget_s=p('forget_s', 30.0).value)
+                                   forget_s=p('forget_s', 30.0).value,
+                                   miss_limit=p('miss_limit', 10).value)
+            # Planning-map footprints (/detected_object_boxes, stamped into
+            # /map_nav by object_boxes.py). 'refrigerator' is excluded by
+            # default: on this robot it is what white doors get labelled as,
+            # and stamping a doorway shut would block every route through it.
+            self.map_exclude = {c for c in p('map_exclude', ['refrigerator']).value if c}
+            self.max_bottom = p('max_obstacle_bottom', 0.6).value
+            self.map_period = p('map_publish_period', 2.0).value
+            self.map_sent, self.map_sent_at = None, 0.0
 
             self.det = Detector(model, p('input_size', 416).value,
                                 p('backend', 'auto').value,
@@ -412,6 +517,10 @@ def main():
             self.pub2d = self.create_publisher(Detection2DArray, 'detections', 10)
             self.pub3d = self.create_publisher(Detection3DArray, 'detected_objects', 10)
             self.pubm = self.create_publisher(MarkerArray, 'detected_objects/markers', 10)
+            latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                 reliability=ReliabilityPolicy.RELIABLE)
+            self.pubboxes = self.create_publisher(Float32MultiArray,
+                                                  'detected_object_boxes', latched)
             self.pubimg = self.create_publisher(Image, 'detections/image', 2) \
                 if self.debug_image else None
 
@@ -481,8 +590,10 @@ def main():
 
             now = self.get_clock().now().nanoseconds * 1e-9
             if tf is not None:
-                self.tracker.update(in_map, now)
+                seen = self.tracker.update(in_map, now)
+                self.tracker.missed(self.empty_in_view(tf, seen, depth_m, fx, fy, cx, cy))
             self.publish_objects()
+            self.publish_map_boxes()
             if self.pubimg is not None:
                 self.publish_debug(bgr, dets, color.header)
             self.log_stats()
@@ -509,6 +620,33 @@ def main():
             self.get_logger().warn(f'no TF {self.map_frame} <- {frame}: {err}',
                                    throttle_duration_sec=10.0)
             return None
+
+        def empty_in_view(self, tf, seen, depth_m, fx, fy, cx, cy):
+            """Ids of confirmed static objects that were not detected
+            although their spot is in view and unoccluded this frame."""
+            r, t = tf.rotation, tf.translation
+            inv = (-r.x, -r.y, -r.z, r.w)  # map -> camera rotation
+            out = set()
+            for o in self.tracker.confirmed():
+                if o['dynamic'] or o['id'] in seen:
+                    continue
+                pc = quat_rotate(inv, (o['x'] - t.x, o['y'] - t.y, o['z'] - t.z))
+                if in_view(pc, depth_m, fx, fy, cx, cy, self.max_range):
+                    out.add(o['id'])
+            return out
+
+        def publish_map_boxes(self):
+            """Latched footprints for the planning map. Only on change and at
+            most every map_period s: each publish makes object_boxes.py resend
+            the whole /map_nav grid to the global costmap."""
+            boxes = self.tracker.map_boxes(max_bottom=self.max_bottom,
+                                           exclude=self.map_exclude)
+            now = time.monotonic()
+            if boxes == self.map_sent or now - self.map_sent_at < self.map_period:
+                return
+            self.pubboxes.publish(Float32MultiArray(data=[float(v) for v in boxes]))
+            self.map_sent, self.map_sent_at = boxes, now
+            self.get_logger().info(f'{len(boxes) // 4} camera objects in the planning map')
 
         def publish_objects(self):
             stamp = self.get_clock().now().to_msg()
