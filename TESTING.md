@@ -899,6 +899,7 @@ tick and checks that TF's age. Actual cause: the Nucleo serial link went silent 
 moment the motors were driven (last I/O on `/dev/ttyACM0` at 01:08:11), the
 micro-ROS agent kept the dead port, `/odom/unfiltered` stopped, and the
 `odom`->`base_footprint` TF froze at 1796623691.943 -> collision monitor and
-controller TF extrapolation errors, robot stopped. Now the fault carries
+controller TF extrapolation errors, robot stopped. (Root cause: a loose power
+wire on the robot, fixed by hand.) Now the fault carries
 `not_ready_reason()` (e.g. "no fresh map->base_footprint TF (stale
 odom->base_footprint or AMCL map->odom); odom stale").
