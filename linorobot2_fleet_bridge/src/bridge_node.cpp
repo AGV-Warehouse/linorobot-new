@@ -166,7 +166,8 @@ std::string BridgeNode::not_ready_reason() const {
   if(!commissioned_) why.push_back("not commissioned (commissioned: false)");
   if(!connected_) why.push_back("MQTT not connected");
   if(!localize_action_.is_null()) why.push_back("initPosition still running");
-  if(!robot_.localized) why.push_back("no fresh map->base_footprint TF (AMCL not localized?)");
+  if(!robot_.localized) why.push_back("no fresh map->base_footprint TF (stale odom->base_footprint or AMCL map->odom)");
+  else if(age(robot_.pose_at)>max_age_) why.push_back("map->base_footprint TF stale");
   if(!robot_.battery) why.push_back("no valid battery_state");
   else if(age(robot_.battery_at)>max_age_) why.push_back("battery_state stale");
   if(robot_.e_stop.empty()) why.push_back("no valid fleet/safety_state");
@@ -362,7 +363,8 @@ void BridgeNode::tick() {
   }catch(const tf2::TransformException&) {robot_.localized=false;}
   const bool ready=commissioned_ && connected_ && robot_.ready(max_age_) && localize_action_.is_null();
   if(!ready || book_->paused || book_->blocked) {
-    if(nav_->busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST");else nav_->cancel();}
+    // Say WHICH input went stale/unsafe (e.g. odom TF frozen when the base link drops).
+    if(nav_->busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST",not_ready_reason());else nav_->cancel();}
     output_->publish(geometry_msgs::msg::Twist());
   }
   if(!localize_action_.is_null()) {

@@ -888,3 +888,17 @@ side with the gateway's `start_offset_limit_m` raised to 0.6):
 3. `cancelOrder` during the approach -> robot stops, order ends, no fault;
 4. object blocking the approach -> `NAVIGATION_FAILED` before/without leaving
    free space (planner fails or the path leaves the capsule).
+
+## 34. SENSOR_OR_SAFETY_LOST says which input failed (2026-12-07)
+
+`SENSOR_OR_SAFETY_LOST` was logged with no reason, so a stop at the start of a
+rejoin approach (`fleet-5bed5d2c...`, 01:08:11) was blamed on `/amcl_pose`
+being 618 s old. The bridge never uses `/amcl_pose` for readiness (only to
+confirm initPosition); it reads the pose from TF `map`->`base_footprint` every
+tick and checks that TF's age. Actual cause: the Nucleo's USB re-enumerated the
+moment the motors were driven (`/dev/ttyACM0` re-created at 01:08:11), the
+micro-ROS agent kept the dead port, `/odom/unfiltered` stopped, and the
+`odom`->`base_footprint` TF froze at 1796623691.943 -> collision monitor and
+controller TF extrapolation errors, robot stopped. Now the fault carries
+`not_ready_reason()` (e.g. "no fresh map->base_footprint TF (stale
+odom->base_footprint or AMCL map->odom); odom stale").
