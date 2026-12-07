@@ -815,3 +815,27 @@ the zone. Mount then measured (0.30 m high, x 0.075, 15 deg down; HARDWARE.md):
 floor pixels 0.6-0.9 m ahead project to -0.6..-1.3 cm, so the 0.03-0.6 m
 height band is trustworthy.
 Not yet done: a live stop with the robot driving (needs safe-to-move).
+
+## 29. Camera map boxes from measured depth points (2026-12-07)
+
+What changed: the planning-map footprint of a camera object used to be a square
+of its 2D-box width (min 0.2 m, 5 cm grid). Now `points_footprint()` takes the
+detection's depth samples near the object's OWN centre depth (+-0.3 m, so a
+nearer object inside the 2D box cannot capture it), transforms them to `map`,
+keeps those 0.03 m..`max_obstacle_bottom` (0.6) above the floor, and boxes
+their x/y bounds + `map_box_margin` (0.05), on a 2.5 cm grid. No points in that
+band -> not stamped. The tracker smooths the footprint like the position.
+
+Why: route R2 failed against a 0.43 m camera box near P1/S2. Checked on the
+robot: the object is a large teal ottoman / couch end right in front of the
+robot (labelled `suitcase`; the lidar hits it at (-0.13, 1.19), inside the box),
+not in the base map. The box was not too big -- with measured points it is
+0.38 x 0.42 m, i.e. the furniture really blocks R2. The old method did produce
+a wrong box elsewhere: a chair's footprint landed 1.4 m away on the foreground
+ottoman; with the own-depth band it is gone.
+
+`python3 linorobot2_bringup/scripts/object_detector.py --selftest` (PASS) covers
+points_footprint (height band, margin, None), quat_matrix, the own-depth band
+and footprint-based map_boxes. Live: map page boxes
+`[-0.4, 0.975, -0.025, 1.4]` (ottoman), chair at 3 m not stamped (too few low
+points at that range).

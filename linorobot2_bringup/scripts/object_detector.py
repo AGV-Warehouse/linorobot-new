@@ -234,7 +234,7 @@ def box_depth(depth_m, box, shrink=0.5, min_valid=0.15, max_range=6.0):
 
 
 def obstacle_points(depth_m, box, fx, fy, cx, cy, grid=10, band=0.4,
-                    max_range=6.0):
+                    max_range=6.0, ref=None):
     """Real surface points of a detected object for the collision monitor:
     a grid x grid sample of the depth inside the box (inner 80 %), keeping
     only pixels within `band` m of the box's median depth (drops background
@@ -250,10 +250,39 @@ def obstacle_points(depth_m, box, fx, fy, cx, cy, grid=10, band=0.4,
     ok = (z > 0.1) & (z < max_range)
     if ok.sum() < 3:
         return []
-    med = float(np.median(z[ok]))
+    # Keep pixels near `ref` (the object's own centre depth) if given, else
+    # near the box-wide median -- which a nearer object inside the 2D box can
+    # capture (a chair's footprint landed 1.4 m off, on a foreground ottoman).
+    med = float(ref) if ref is not None else float(np.median(z[ok]))
     ok &= np.abs(z - med) <= band
     z, uu, vv = z[ok], uu[ok], vv[ok]
     return list(zip(((uu - cx) * z / fx).tolist(), ((vv - cy) * z / fy).tolist(), z.tolist()))
+
+
+def points_footprint(pts_map, z_min=0.03, z_max=0.6, margin=0.05, min_pts=4):
+    """Planning-map footprint of a detection from its MEASURED surface points
+    (map frame, z = height above the floor): the x/y bounds of the points that
+    are low enough to hit the robot (z_min..z_max), padded by `margin`.
+    Replaces the old square-of-the-2D-box-width, which counted background at
+    the box edges and guessed the depth (a 0.43 m box around a suitcase the
+    lidar saw as much smaller blocked route R2, 2026-12-07). Only the visible
+    face is measured, so the box is thin in depth; the costmap inflation
+    covers the rest. None if too few points in the height band."""
+    if len(pts_map) == 0:
+        return None
+    p = np.asarray(pts_map, dtype=float)
+    p = p[(p[:, 2] >= z_min) & (p[:, 2] <= z_max)]
+    if len(p) < min_pts:
+        return None
+    return (float(p[:, 0].min() - margin), float(p[:, 1].min() - margin),
+            float(p[:, 0].max() + margin), float(p[:, 1].max() + margin))
+
+
+def quat_matrix(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
 def deproject(u, v, z, fx, fy, cx, cy):
@@ -304,10 +333,13 @@ class Tracker:
         self.next_id = 1
 
     def update(self, dets, now):
-        """dets: list of (cls, x, y, z, size, score) in the map frame.
-        Returns the ids matched this frame."""
+        """dets: list of (cls, x, y, z, size, score[, footprint]) in the map
+        frame; footprint = (xmin, ymin, xmax, ymax) from points_footprint() or
+        None. Returns the ids matched this frame."""
         used = set()
-        for cls, x, y, z, size, score in sorted(dets, key=lambda d: -d[5]):
+        for det in sorted(dets, key=lambda d: -d[5]):
+            cls, x, y, z, size, score = det[:6]
+            fp = det[6] if len(det) > 6 else None
             best, best_d = None, self.gate
             for o in self.objects:
                 if o['cls'] != cls or o['id'] in used:
@@ -318,7 +350,7 @@ class Tracker:
             if best is None:
                 best = {'id': self.next_id, 'cls': cls, 'x': x, 'y': y, 'z': z,
                         'size': size, 'score': score, 'hits': 0, 'misses': 0,
-                        'dynamic': cls in DYNAMIC_CLASSES}
+                        'dynamic': cls in DYNAMIC_CLASSES, 'fp': fp}
                 self.next_id += 1
                 self.objects.append(best)
             else:
@@ -327,6 +359,9 @@ class Tracker:
                     best[k] += a * (val - best[k])
                 best['size'] = tuple(s + a * (n - s) for s, n in zip(best['size'], size))
                 best['score'] = max(score, best['score'] * 0.95)
+                if fp is not None:
+                    best['fp'] = fp if best.get('fp') is None else \
+                        tuple(o_ + a * (n_ - o_) for o_, n_ in zip(best['fp'], fp))
             best['hits'] += 1
             best['misses'] = 0
             best['seen'] = now
@@ -348,23 +383,22 @@ class Tracker:
     def confirmed(self):
         return [o for o in self.objects if o['hits'] >= self.min_hits]
 
-    def map_boxes(self, min_size=0.2, max_bottom=0.6, exclude=()):
+    def map_boxes(self, min_size=0.05, exclude=()):
         """Footprints of confirmed STATIC objects for the planning map:
-        [xmin, ymin, xmax, ymax, ...] in the map frame, rounded to 5 cm so
-        small EMA jitter does not republish the map. Objects whose bottom is
-        above `max_bottom` (wall TVs, shelves overhead) do not block the
-        robot and are skipped. The depth extent of an object is unknown from
-        one camera view, so the footprint is a square of its width."""
+        [xmin, ymin, xmax, ymax, ...] in the map frame, on a 2.5 cm grid (the
+        map resolution). Footprints come from measured points
+        (points_footprint); an object with no points low enough to hit the
+        robot has none and is skipped. Each side is at least `min_size`."""
         out = []
         for o in self.confirmed():
-            if o['dynamic'] or o['cls'] in exclude:
+            if o['dynamic'] or o['cls'] in exclude or o.get('fp') is None:
                 continue
-            w, _, h = o['size']
-            if o['z'] - h / 2 > max_bottom:
-                continue
-            half = max(min_size, w) / 2
-            out += [round(v / 0.05) * 0.05 for v in
-                    (o['x'] - half, o['y'] - half, o['x'] + half, o['y'] + half)]
+            x0, y0, x1, y1 = o['fp']
+            if x1 - x0 < min_size:
+                c = (x0 + x1) / 2; x0, x1 = c - min_size / 2, c + min_size / 2
+            if y1 - y0 < min_size:
+                c = (y0 + y1) / 2; y0, y1 = c - min_size / 2, c + min_size / 2
+            out += [round(v / 0.025) * 0.025 for v in (x0, y0, x1, y1)]
         return out
 
 
@@ -430,8 +464,9 @@ def selftest():
     assert abs(p[0]) < 1e-9 and abs(p[1] - 1) < 1e-9, p
     # tracker: repeated sightings merge, confirm after min_hits
     t = Tracker(min_hits=3, forget_s=5.0, miss_limit=3)
+    fp = (0.9, 1.9, 1.2, 2.0)   # measured face: 0.3 m wide, thin in depth
     for i in range(3):
-        t.update([('chair', 1.0 + 0.05 * i, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], i)
+        t.update([('chair', 1.0 + 0.05 * i, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8, fp)], i)
         assert len(t.objects) == 1
     assert len(t.confirmed()) == 1 and 1.0 < t.objects[0]['x'] < 1.1
     t.update([('chair', 3.0, 2.0, 0.4, (0.5, 0.5, 0.8), 0.8)], 3)  # far: new one
@@ -439,11 +474,23 @@ def selftest():
     # a static object survives looking away; the unconfirmed one-off expires
     t.update([], 20)
     assert [o['cls'] for o in t.objects] == ['chair'] and t.objects[0]['hits'] == 3
-    # map footprint: 0.5 m square around (~1.05, 2.0), on the 5 cm grid
+    # map footprint = the measured points' bounds (not a square of the 2D width), 2.5 cm grid
     b = t.map_boxes()
-    assert len(b) == 4 and abs(b[2] - b[0] - 0.5) < 1e-6 and abs(b[1] - 1.75) < 1e-6, b
+    assert len(b) == 4 and [round(v, 3) for v in b] == [0.9, 1.9, 1.2, 2.0], b
     assert t.map_boxes(exclude=('chair',)) == []
-    assert t.map_boxes(max_bottom=-1.0) == []          # floating: not an obstacle
+    # points_footprint: suitcase-like face 0.25 m wide at ~1.2 m, floor and
+    # overhead points ignored, 5 cm margin; nothing in the band -> None
+    pts = [(x, 1.2, z) for x in np.linspace(-0.25, 0.0, 6) for z in (0.0, 0.1, 0.3, 0.9)]
+    f = points_footprint(pts)
+    assert f is not None and abs(f[0] + 0.30) < 1e-9 and abs(f[2] - 0.05) < 1e-9, f
+    assert abs((f[3] - f[1]) - 0.10) < 1e-9, f       # thin: face + margins only
+    assert points_footprint([(0, 0, 0.0), (0, 0, 0.9)] * 5) is None
+    t2 = Tracker(min_hits=1)
+    t2.update([('vase', 0, 0, 1.0, (0.2, 0.2, 0.3), 0.9, None)], 0)
+    assert t2.map_boxes() == []                      # no blocking points: not stamped
+    # quat_matrix agrees with quat_rotate
+    qq = (0.1, -0.2, 0.3, 0.927); n = math.sqrt(sum(v * v for v in qq)); qq = tuple(v / n for v in qq)
+    assert np.allclose(quat_matrix(qq) @ np.array([1.0, 2.0, 3.0]), quat_rotate(qq, (1.0, 2.0, 3.0)))
     # seen-empty in view: dropped after miss_limit frames, a hit resets it
     cid = t.objects[0]['id']
     t.missed({cid}); t.missed({cid})
@@ -466,6 +513,12 @@ def selftest():
     assert pts and all(abs(p[2] - 1.0) < 1e-6 for p in pts), pts[:3]
     assert len(pts) >= 30 and all(abs(p[0]) < 0.1 for p in pts)
     assert obstacle_points(np.zeros((480, 640), np.float32), (270, 190, 370, 290), 600, 600, 320, 240) == []
+    # a foreground object covering most of a far object's 2D box: with ref =
+    # the far object's own depth, only the far object's pixels are kept
+    d = np.full((480, 640), 3.0, np.float32); d[190:290, 270:350] = 0.8
+    assert all(abs(p[2] - 0.8) < 1e-6 for p in obstacle_points(d, (270, 190, 370, 290), 600, 600, 320, 240))
+    far = obstacle_points(d, (270, 190, 370, 290), 600, 600, 320, 240, ref=3.0)
+    assert far and all(abs(p[2] - 3.0) < 1e-6 for p in far)
     # hysteresis: 5 cm jitter is ignored, 15 cm or a new box is not
     assert not boxes_changed([1.0, 1.0, 1.5, 1.5], [1.05, 1.0, 1.55, 1.5])
     assert boxes_changed([1.0, 1.0, 1.5, 1.5], [1.15, 1.0, 1.65, 1.5])
@@ -540,7 +593,8 @@ def main():
             # default: on this robot it is what white doors get labelled as,
             # and stamping a doorway shut would block every route through it.
             self.map_exclude = {c for c in p('map_exclude', ['refrigerator']).value if c}
-            self.max_bottom = p('max_obstacle_bottom', 0.6).value
+            self.max_bottom = p('max_obstacle_bottom', 0.6).value  # top of the height band that blocks
+            self.box_margin = p('map_box_margin', 0.05).value
             self.map_period = p('map_publish_period', 2.0).value
             self.map_sent, self.map_sent_at = None, 0.0
 
@@ -622,8 +676,9 @@ def main():
                 d2.bbox.size_x, d2.bbox.size_y = x1 - x0, y1 - y0
                 hyp = ObjectHypothesisWithPose()
                 hyp.hypothesis.class_id, hyp.hypothesis.score = name, score
-                cloud += obstacle_points(depth_m, (x0, y0, x1, y1), fx, fy, cx, cy,
-                                         max_range=self.max_range)
+                pts = obstacle_points(depth_m, (x0, y0, x1, y1), fx, fy, cx, cy,
+                                      max_range=self.max_range)
+                cloud += pts
                 z = box_depth(depth_m, (x0, y0, x1, y1), max_range=self.max_range)
                 if z is not None:
                     pc = deproject((x0 + x1) / 2, (y0 + y1) / 2, z, fx, fy, cx, cy)
@@ -634,8 +689,16 @@ def main():
                         pm = quat_rotate((r.x, r.y, r.z, r.w), pc)
                         size = ((x1 - x0) * z / fx, (x1 - x0) * z / fx,
                                 (y1 - y0) * z / fy)  # width, ~depth, height
+                        fp = None
+                        own = obstacle_points(depth_m, (x0, y0, x1, y1), fx, fy, cx, cy,
+                                              max_range=self.max_range, ref=z, band=0.3)
+                        if own:
+                            pmap = np.asarray(own) @ quat_matrix((r.x, r.y, r.z, r.w)).T + \
+                                [t.x, t.y, t.z]
+                            fp = points_footprint(pmap, z_max=self.max_bottom,
+                                                  margin=self.box_margin)
                         in_map.append((name, pm[0] + t.x, pm[1] + t.y,
-                                       pm[2] + t.z, size, score))
+                                       pm[2] + t.z, size, score, fp))
                 d2.results.append(hyp)
                 arr2d.detections.append(d2)
             self.pub2d.publish(arr2d)
@@ -694,8 +757,7 @@ def main():
             """Latched footprints for the planning map. Only on change and at
             most every map_period s: each publish makes object_boxes.py resend
             the whole /map_nav grid to the global costmap."""
-            boxes = self.tracker.map_boxes(max_bottom=self.max_bottom,
-                                           exclude=self.map_exclude)
+            boxes = self.tracker.map_boxes(exclude=self.map_exclude)
             now = time.monotonic()
             if not boxes_changed(self.map_sent, boxes) or now - self.map_sent_at < self.map_period:
                 return
