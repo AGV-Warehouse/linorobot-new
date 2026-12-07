@@ -345,6 +345,16 @@ class Tracker:
         return out
 
 
+def boxes_changed(old, new, tol=0.1):
+    """Republish the planning-map boxes only if an object appeared or
+    vanished, or an edge moved more than `tol` m. Depth noise moves a box a
+    few cm every frame; each republish makes the global costmap reload the
+    whole /map_nav grid."""
+    if old is None or len(old) != len(new):
+        return True
+    return any(abs(a - b) > tol + 1e-6 for a, b in zip(old, new))
+
+
 def in_view(p_cam, depth_m, fx, fy, cx, cy, max_range, margin=20, occl=0.3):
     """Is a camera-optical-frame point visible in this frame? True if it
     projects inside the image (with a pixel margin), within range, and the
@@ -426,6 +436,10 @@ def selftest():
     t.missed({t.objects[0]['id']} )
     t.update([], 40)
     assert t.objects == []
+    # hysteresis: 5 cm jitter is ignored, 15 cm or a new box is not
+    assert not boxes_changed([1.0, 1.0, 1.5, 1.5], [1.05, 1.0, 1.55, 1.5])
+    assert boxes_changed([1.0, 1.0, 1.5, 1.5], [1.15, 1.0, 1.65, 1.5])
+    assert boxes_changed([1.0, 1.0, 1.5, 1.5], []) and boxes_changed(None, [])
     # in_view: centred point at 2 m with matching depth is visible;
     # behind something (depth 1 m) or out of range/image is not
     d = np.full((480, 640), 2.0, np.float32)
@@ -642,7 +656,7 @@ def main():
             boxes = self.tracker.map_boxes(max_bottom=self.max_bottom,
                                            exclude=self.map_exclude)
             now = time.monotonic()
-            if boxes == self.map_sent or now - self.map_sent_at < self.map_period:
+            if not boxes_changed(self.map_sent, boxes) or now - self.map_sent_at < self.map_period:
                 return
             self.pubboxes.publish(Float32MultiArray(data=[float(v) for v in boxes]))
             self.map_sent, self.map_sent_at = boxes, now

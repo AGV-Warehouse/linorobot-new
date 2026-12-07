@@ -768,5 +768,14 @@ Run 2026-12-06: both selftests PASS. Isolated (ROS_DOMAIN_ID=77, fake map):
 camera list was cleared; the map page's meta.json carried the camera box and a
 `chair` label. Live on the robot (map_frame:=base_footprint, because the Nucleo
 was off USB so there was no odom/map): YOLOX-s TensorRT 7.8 Hz, one object
-~2 m ahead published as a 0.7 m box. Not yet checked: map frame, planning
-around it, forgetting when the object is removed.
+~2 m ahead published as a 0.7 m box.
+
+Re-run 2026-12-06 with the fleet stack (fleet.launch.py, AMCL at (-1.27, 0.17)):
+the stool was tracked as `chair` at map (0.95, 0.12) and stamped as the box
+[0.6, -0.25, 1.3, 0.45]; the fleet stack's object_boxes logged `1 object boxes
+from the camera`; a `cat` at (2.77, -0.90) was labelled but not stamped
+(dynamic class). First version republished the box every 2 s from depth
+jitter, each one a full /map_nav reload for the global costmap; fixed with a
+10 cm hysteresis (republish only on appear/vanish or >10 cm moves): 4 updates
+in ~60 s, all count changes. Detector 5.7-6.6 Hz, 36 ms/inference. Not yet
+checked: planning around the box (needs a goal), forgetting on removal.
