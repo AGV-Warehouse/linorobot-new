@@ -839,3 +839,23 @@ points_footprint (height band, margin, None), quat_matrix, the own-depth band
 and footprint-based map_boxes. Live: map page boxes
 `[-0.4, 0.975, -0.025, 1.4]` (ottoman), chair at 3 m not stamped (too few low
 points at that range).
+
+## 30. Camera starts at boot (agv-camera.service)
+
+What changed: `linorobot2_bringup/systemd/agv-camera.service` runs
+`agv-start.sh camera` -> `camera.launch.py` (D435i + object detector) after
+`agv-bringup` (Requires/PartOf it, like agv-navigation). The launcher waits up
+to 120 s for the D435i on USB (`lsusb -d 8086:0b3a`), requires
+`~/models/yolox_s.onnx` (its cached TensorRT engine makes startup fast; without
+it the first start builds one for ~8 min), and refuses to start if a RealSense
+node is already running (a manual `camera.launch.py`). `install.sh` installs
+and enables it. Needed by the fleet collision monitor's camera source (no
+camera cloud = robot stops) and for camera boxes in `/map_nav`.
+
+Install (once): `sudo linorobot2_bringup/systemd/install.sh` (idempotent; stop
+any manual camera.launch.py first).
+
+Pass, after `sudo reboot` with nothing started by hand:
+`systemctl is-active agv-camera` = active; the detector logs
+`tensorrt fp16 gpu` and a rate every 30 s (`journalctl -u agv-camera`);
+`ros2 topic hz /detections/points` ~6 Hz; the :8000 page shows the camera view.
