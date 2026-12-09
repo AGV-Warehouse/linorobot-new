@@ -4,6 +4,8 @@
 #   agv-start.sh navigation  -> navigation.launch.py on map_new (waits for odom)
 #   agv-start.sh camera      -> camera.launch.py: D435i + object detector (waits for
 #                               the camera on USB and the YOLOX model)
+#   agv-start.sh fleet       -> fleet.launch.py (VDA5050 bridge + fleet Nav2) on the
+#                               map; credentials from /etc/agv/fleet.env (systemd)
 set -eo pipefail
 
 source /opt/ros/jazzy/setup.bash
@@ -52,6 +54,48 @@ case "$1" in
     fi
     exec ros2 launch linorobot2_bringup camera.launch.py model_path:="$MODEL"
     ;;
+  fleet)
+    # Fleet stack instead of agv-navigation (the units Conflict). Env from
+    # /etc/agv/fleet.env: FLEET_MQTT_USERNAME, FLEET_MQTT_PASSWORD, optional
+    # FLEET_MQTT_CA, AGV_FLEET_CONFIG, AGV_MAP, AGV_FLEET_TEST_INPUTS=1.
+    : "${FLEET_MQTT_USERNAME:?set in /etc/agv/fleet.env}" "${FLEET_MQTT_PASSWORD:?set in /etc/agv/fleet.env}"
+    export FLEET_MQTT_CA="${FLEET_MQTT_CA:-$HOME/fleet-ca.crt}"
+    CONFIG="${AGV_FLEET_CONFIG:-$HOME/agv01.yaml}"
+    [ -f "$CONFIG" ] || { echo "agv-start: bridge config $CONFIG missing" >&2; exit 1; }
+    [ -f "$FLEET_MQTT_CA" ] || { echo "agv-start: CA $FLEET_MQTT_CA missing" >&2; exit 1; }
+    if pgrep -f "linorobot2_fleet_bridge/[f]leet_bridge" >/dev/null; then
+      echo "agv-start: a fleet bridge is already running (manual fleet.launch.py?)" >&2
+      exit 1
+    fi
+    source "$HOME/fleet_ws/install/setup.bash"
+    export LD_LIBRARY_PATH="$HOME/.local/vda5050/lib:${LD_LIBRARY_PATH:-}"
+    echo "agv-start: waiting for /odom/unfiltered"
+    until timeout 10 ros2 topic echo /odom/unfiltered --once >/dev/null 2>&1; do sleep 2; done
+    # Background helpers die with the unit (systemd kills the whole cgroup).
+    if [ "${AGV_FLEET_TEST_INPUTS:-0}" = 1 ]; then
+      echo "agv-start: AGV_FLEET_TEST_INPUTS=1 -> FAKE battery/safety inputs (test only)"
+      python3 "$REPO/linorobot2_bringup/scripts/fleet_test_inputs.py" &
+    fi
+    # Restores the last AMCL pose (shared with agv-navigation) so the fleet AMCL
+    # publishes map->odom without anyone setting the pose.
+    python3 "$(ros2 pkg prefix linorobot2_navigation)/share/linorobot2_navigation/scripts/pose_keeper.py" &
+    # Fleet Nav2 aborts its bringup if map->base_footprint is not there in time
+    # and never retries: retry once the pose exists (up to 5 min).
+    (
+      for _ in $(seq 30); do
+        sleep 10
+        case "$(timeout 10 ros2 lifecycle get /planner_server 2>/dev/null)" in active*) exit 0 ;; esac
+        if timeout 6 ros2 run tf2_ros tf2_echo map base_footprint 2>/dev/null | grep -q Translation; then
+          echo "agv-start: fleet Nav2 not active, map pose present -> manage_nodes startup"
+          timeout 60 ros2 service call /lifecycle_manager_fleet/manage_nodes \
+            nav2_msgs/srv/ManageLifecycleNodes "{command: 0}" >/dev/null 2>&1 || true
+        fi
+      done
+    ) &
+    echo "agv-start: fleet stack on $MAP (bridge starts BLOCKED: run fleet/reconcile)"
+    exec ros2 launch linorobot2_fleet_bridge fleet.launch.py map:="$MAP" \
+      bridge_config:="$CONFIG" start_hardware:=false
+    ;;
   *)
-    echo "usage: $0 bringup|navigation|camera" >&2; exit 2 ;;
+    echo "usage: $0 bringup|navigation|camera|fleet" >&2; exit 2 ;;
 esac

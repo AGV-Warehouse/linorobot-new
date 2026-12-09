@@ -859,3 +859,39 @@ Pass, after `sudo reboot` with nothing started by hand:
 `systemctl is-active agv-camera` = active; the detector logs
 `tensorrt fp16 gpu` and a rate every 30 s (`journalctl -u agv-camera`);
 `ros2 topic hz /detections/points` ~6 Hz; the :8000 page shows the camera view.
+
+## 31. Fleet stack at boot (agv-fleet.service)
+
+What changed: `agv-fleet.service` runs `agv-start.sh fleet` -> `fleet.launch.py`
+(VDA5050 bridge + fleet Nav2) on `AGV_MAP` (default map_new) after agv-bringup.
+It `Conflicts=` agv-navigation (never two Nav2 stacks). Credentials and options
+come from root-only `/etc/agv/fleet.env` (created by `install.sh`, never in the
+repo): FLEET_MQTT_USERNAME, FLEET_MQTT_PASSWORD, optional FLEET_MQTT_CA (default
+~/fleet-ca.crt), AGV_FLEET_CONFIG (~/agv01.yaml), AGV_MAP, and
+AGV_FLEET_TEST_INPUTS=1 to also start `scripts/fleet_test_inputs.py` (FAKE
+battery 80 % / no e-stop -- the bridge does not go ONLINE without battery and
+safety inputs; test only). The launcher waits for /odom/unfiltered, refuses to
+start next to a running bridge, starts `pose_keeper.py` (restores the last saved
+AMCL pose) and a watchdog that re-runs fleet Nav2 `manage_nodes startup` once a
+map pose exists (it aborts and never retries otherwise). The bridge still boots
+BLOCKED: `ros2 service call /fleet/reconcile std_srvs/srv/Trigger` stays a
+deliberate, local step -- after checking the pose.
+
+Install: `sudo linorobot2_bringup/systemd/install.sh fleet` (enables agv-fleet,
+disables agv-navigation; `install.sh navigation` switches back), then set
+FLEET_MQTT_PASSWORD (and AGV_FLEET_TEST_INPUTS) in /etc/agv/fleet.env.
+
+Pass, after `sudo reboot`: `systemctl is-active agv-bringup agv-camera agv-fleet`
+all active, agv-navigation inactive; `journalctl -u agv-fleet` shows
+`MQTT_CONNECTED`, `pose_keeper ... restoring saved pose`, fleet Nav2 "Managed
+nodes are active"; the server shows AGV-01 ONLINE; `python3 scan_map_fit.py`
+scores high (well-localized 66-86 %) before reconciling.
+
+Run 2026-12-09 (launcher by hand with the same env, agv-navigation stopped):
+odom wait, stub, pose_keeper restore, localization + fleet Nav2 active on the
+first try (no watchdog needed), bridge MQTT_CONNECTED. The restored pose was
+STALE (scan fit 19 %): pose_keeper only saves on /amcl_pose, which AMCL
+publishes only after motion, and the robot had been moved. A global scan-to-map
+search found no clear pose (best ~57 % at several places; furniture moved since
+map_new) -> set the pose by hand on the :8000 page. Not yet done: install +
+reboot (needs sudo).
