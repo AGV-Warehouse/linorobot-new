@@ -895,3 +895,13 @@ publishes only after motion, and the robot had been moved. A global scan-to-map
 search found no clear pose (best ~57 % at several places; furniture moved since
 map_new) -> set the pose by hand on the :8000 page. Not yet done: install +
 reboot (needs sudo).
+
+## 32. Camera remount check: floor-plane fit (2026-12-09)
+
+The camera was knocked (it looked down at the lidar dome), then re-fixed at a
+new angle. `python3 camera_floor_check.py` fits a plane to the bottom image
+rows' depth and prints the camera height and downward pitch, independent of
+any TF. Result: 0.21 m, 7.1 deg (residual 1.2 cm) -> camera.launch.py
+`cam_z` 0.21, `cam_pitch` 0.124 (was 0.30 / 15 deg). Pass: after restarting the
+camera, re-running the earlier base-frame floor projection puts floor points at
+|height| < 2 cm. Run it after any knock or remount.

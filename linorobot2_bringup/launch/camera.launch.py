@@ -37,14 +37,15 @@ def generate_launch_description():
                                 'built while subscribed, e.g. the :8000 camera view)'),
         # Camera mount on the robot (base_footprint -> camera_link), metres /
         # radians. camera_link is the D435i body: x forward, z up.
-        # Measured 2026-12-06 (by hand, "roughly"): 0.30 m high, 0.20 m behind
-        # the front edge (front edge = 0.275 m ahead of the rotation centre),
-        # tilted 15 deg down.
+        # Remounted 2026-12-09; height and tilt measured by fitting the floor
+        # plane in the depth image (579 points, 1.2 cm residual): 0.21 m high,
+        # 7.1 deg down. x kept from the 2026-12-06 hand measurement (0.20 m
+        # behind the front edge; front edge = 0.275 m ahead of the centre).
         ('cam_x', '0.075', 'Camera forward of the rotation centre'),
         ('cam_y', '0.0', 'Camera left of the centre line'),
-        ('cam_z', '0.30', 'Camera height above the floor'),
+        ('cam_z', '0.21', 'Camera height above the floor'),
         ('cam_yaw', '0.0', 'Camera yaw (0 = facing forward)'),
-        ('cam_pitch', '0.2618', 'Camera pitch, rad (positive = tilted DOWN; 15 deg)'),
+        ('cam_pitch', '0.124', 'Camera pitch, rad (positive = tilted DOWN; 7.1 deg)'),
     ]
     return LaunchDescription([
         *[DeclareLaunchArgument(n, default_value=d, description=t) for n, d, t in args],
