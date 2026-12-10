@@ -452,8 +452,11 @@ void BridgeNode::tick() {
 void BridgeNode::start_approach(const Json& node,double distance) {
   // Approach leg onto the first node. Same Nav2Executor as an edge: the cmd_vel
   // gate authorizes it like an edge (executing() + guard), pause/cancel/sensor
-  // age/e-stop/collision monitor all apply. Only the corridor differs: a capsule
-  // along robot -> node, since the robot starts off the edge line.
+  // age/e-stop/collision monitor all apply. Only the corridor differs: once the
+  // planner returns a route, the guard becomes a corridor of
+  // rejoin_corridor_half_width_m around THAT route (so rejoin_radius_m can be
+  // metres: the robot drives around walls, never through them). Before the
+  // plan exists nothing moves (the gate requires following).
   const auto& nodes=book_->order.at("nodes");
   const auto node_at=node_pose(node);
   const bool has_theta=node.at("nodePosition").contains("theta");
@@ -475,6 +478,12 @@ void BridgeNode::start_approach(const Json& node,double distance) {
     if(ok && robot_.ready(max_age_) && std::hypot(goal.x-robot_.pose.x,goal.y-robot_.pose.y)<=tolerance_)
       log_event("execution","APPROACH_ARRIVED",{{"nodeId",id}});  // tick() marks it reached once stopped
     else {book_->blocked=true;error_="NAVIGATION_FAILED";book_->persist();}
+  },rejoin_corridor_,[this,id=node.value("nodeId",std::string(""))](double length){
+    // Follow the Nav2 plan (a straight line from far away crosses walls); allow
+    // the travel time on top of navigation_timeout_s for long approaches.
+    const double travel=length/std::max(edge_speed_,1e-3);
+    navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>((navigation_timeout_+travel)*1000));
+    log_event("execution","APPROACH_PLANNED",{{"nodeId",id},{"pathLength",length},{"timeoutS",navigation_timeout_+travel}});
   })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}
 }
 bool BridgeNode::run_node_actions() {

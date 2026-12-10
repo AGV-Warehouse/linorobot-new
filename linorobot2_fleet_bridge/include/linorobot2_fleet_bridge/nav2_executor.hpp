@@ -9,7 +9,11 @@ namespace fleet {
 class Nav2Executor {
 public:
   explicit Nav2Executor(rclcpp::Node& node,RouteGuard& guard);
-  bool start(Pose target,std::function<void(bool)> done);
+  // plan_corridor > 0: after planning, re-authorize the guard as a corridor of
+  // that half-width around the plan (rejoin approach) instead of requiring the
+  // plan inside the pre-authorized straight corridor; on_plan gets the plan length.
+  bool start(Pose target,std::function<void(bool)> done,double plan_corridor=0,
+             std::function<void(double)> on_plan=nullptr);
   void cancel();
   bool busy() const {return busy_ || pending_goals_ || pending_cancels_ || cancellation_failed_;}
   bool executing() const {return following_;}
@@ -22,6 +26,8 @@ private:
   rclcpp_action::ClientGoalHandle<Plan>::SharedPtr plan_handle_;
   rclcpp_action::ClientGoalHandle<Follow>::SharedPtr follow_handle_;
   std::function<void(bool)> done_;
+  double plan_corridor_=0;
+  std::function<void(double)> on_plan_;
   bool busy_=false;
   bool following_=false;
   unsigned generation_=0;
