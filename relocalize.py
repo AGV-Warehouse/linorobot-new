@@ -39,6 +39,9 @@ for _ in range(10):
     rclpy.spin_once(n, timeout_sec=0.1)
 if len(st) < 2:
     raise SystemExit('no /map or /scan')
+t0 = time.time()  # static laser TF can arrive after the scan right after a (re)start
+while time.time() - t0 < 15 and not buf.can_transform('base_footprint', st['scan'].header.frame_id, rclpy.time.Time()):
+    rclpy.spin_once(n, timeout_sec=0.2)
 m, s = st['map'], st['scan']
 I = m.info
 res, ox, oy = I.resolution, I.origin.position.x, I.origin.position.y
