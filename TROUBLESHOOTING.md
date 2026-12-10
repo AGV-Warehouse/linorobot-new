@@ -159,6 +159,15 @@ Each of these cost real time; check them first next time.
   at 23:22:49 the same night. **Cause: an unstable (loose) power wire**,
   found and fixed by hand the same night -- not firmware, not USB. If the link
   or the Jetson drops again as the motors start, check the power wiring first.
+  **Recurred 2026-12-09 19:10:04**: a 0.19 m rejoin approach started and the
+  Nucleo stopped answering in the same second (no /odom/unfiltered, no
+  /motor_current; agent still polling). With no wheel input the EKF dead-
+  reckoned the robot ~85 m away, AMCL followed, and pose_keeper SAVED that
+  pose ((1.4, 190.7)) and restored it after the reboot. Restarting agv-bringup
+  did not recover the Nucleo; a Jetson reboot did. pose_keeper now refuses to
+  save/restore a pose that is not on a free map cell; recover the pose with
+  `python3 relocalize.py --set` (whole-map scan search, sets AMCL only if there
+  is one clear winner; 2026-12-09: 84 %, then scan_map_fit 77 %).
 - **Nav2 navigation never activates** (`Failed to activate local_costmap
   because transform from base_footprint to odom did not become available`,
   `Aborting bringup`): navigation was started while the base had no odom.

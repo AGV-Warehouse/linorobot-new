@@ -905,3 +905,18 @@ any TF. Result: 0.21 m, 7.1 deg (residual 1.2 cm) -> camera.launch.py
 `cam_z` 0.21, `cam_pitch` 0.124 (was 0.30 / 15 deg). Pass: after restarting the
 camera, re-running the earlier base-frame floor projection puts floor points at
 |height| < 2 cm. Run it after any knock or remount.
+
+## 33. relocalize.py + pose_keeper ignores off-map poses (2026-12-09)
+
+`relocalize.py` (repo root): whole-map search for the pose that best fits the
+current scan (10 cm x 5 deg, refined), prints the top 5; `--set` publishes
+/initialpose (unit quaternion) only for a clear winner (top >= 50 % and no rival
+pose within 5 points elsewhere). `pose_keeper.py` now subscribes to /map and
+neither saves nor restores a pose that is not on a free cell (off the map,
+in a wall, unknown), logging why.
+
+Run 2026-12-09 after the EKF runaway + reboot (pose_keeper had restored
+(1.43, 190.67)): relocalize.py --set -> 84 % at (0.41, -0.71, -3 deg), all top 5
+within 6 cm / 2 deg -> set; scan_map_fit 77 %; fleet reconciled. on_free_cell
+checked on a 4x4 grid (free, wall, unknown, the runaway pose). The pose_keeper
+change takes effect on the next agv-fleet / agv-navigation start.

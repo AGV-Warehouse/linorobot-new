@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# Find where the robot is on the map from the lidar alone, and optionally tell
+# AMCL. Use when the pose is lost (scan_map_fit.py scores low): after the robot
+# was carried, after odometry drifted (e.g. the EKF ran away when the Nucleo
+# link died), or when pose_keeper restored a stale/garbage pose.
+#   python3 relocalize.py          # search only: prints the best candidates
+#   python3 relocalize.py --set    # also publish /initialpose, ONLY if one clear winner
+# Scores every free cell (10 cm grid) x heading (5 deg) by the share of scan
+# points within 10 cm of a map wall, refines the best, and calls it clear when
+# the top candidates agree (within 0.3 m / 15 deg) and score >= 0.5. Reads
+# /map, /scan, TF base_footprint<-laser. Takes 1-4 min on the Jetson.
+import math
+import sys
+import time
+
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid
+from sensor_msgs.msg import LaserScan
+from scipy.ndimage import distance_transform_edt
+import tf2_ros
+
+latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=ReliabilityPolicy.RELIABLE)
+rclpy.init()
+n = Node('relocalize')
+st = {}
+buf = tf2_ros.Buffer()
+tf2_ros.TransformListener(buf, n)
+n.create_subscription(OccupancyGrid, 'map', lambda m: st.setdefault('map', m), latched)
+n.create_subscription(LaserScan, 'scan', lambda m: st.__setitem__('scan', m), qos_profile_sensor_data)
+t0 = time.time()
+while time.time() - t0 < 20 and len(st) < 2:
+    rclpy.spin_once(n, timeout_sec=0.2)
+for _ in range(10):
+    rclpy.spin_once(n, timeout_sec=0.1)
+if len(st) < 2:
+    raise SystemExit('no /map or /scan')
+m, s = st['map'], st['scan']
+I = m.info
+res, ox, oy = I.resolution, I.origin.position.x, I.origin.position.y
+grid = np.array(m.data, np.int16).reshape(I.height, I.width)
+near = distance_transform_edt(grid != 100) * res <= 0.10
+lt = buf.lookup_transform('base_footprint', s.header.frame_id, rclpy.time.Time(),
+                          rclpy.duration.Duration(seconds=3)).transform
+q = lt.rotation
+lyaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+r = np.array(s.ranges)
+a = s.angle_min + np.arange(len(r)) * s.angle_increment
+ok = np.isfinite(r) & (r > s.range_min) & (r < min(s.range_max, 8.0))
+r, a = r[ok][::3], a[ok][::3]
+bx = lt.translation.x + r * np.cos(a + lyaw)
+by = lt.translation.y + r * np.sin(a + lyaw)
+
+
+def scores(x, y, yaws):
+    c, sn = np.cos(yaws)[:, None], np.sin(yaws)[:, None]
+    col = ((x + c * bx - sn * by - ox) / res).astype(int)
+    row = ((y + sn * bx + c * by - oy) / res).astype(int)
+    inside = (col >= 0) & (col < I.width) & (row >= 0) & (row < I.height)
+    hit = np.zeros(col.shape, bool)
+    hit[inside] = near[row[inside], col[inside]]
+    return hit.mean(1)
+
+
+yaws = np.radians(np.arange(-180, 180, 5))
+cands = []
+for y in np.arange(oy + 0.2, oy + I.height * res - 0.2, 0.1):
+    for x in np.arange(ox + 0.2, ox + I.width * res - 0.2, 0.1):
+        if grid[int((y - oy) / res), int((x - ox) / res)] != 0:
+            continue
+        sc = scores(x, y, yaws)
+        k = int(sc.argmax())
+        cands.append((sc[k], x, y, yaws[k]))
+cands.sort(reverse=True)
+out = []
+for sc, x, y, yw in cands[:8]:
+    best = (sc, x, y, yw)
+    for dx in np.arange(-0.06, 0.061, 0.02):
+        for dy in np.arange(-0.06, 0.061, 0.02):
+            yy = yw + np.radians(np.arange(-4, 4.1, 1))
+            s2 = scores(x + dx, y + dy, yy)
+            k = int(s2.argmax())
+            if s2[k] > best[0]:
+                best = (s2[k], x + dx, y + dy, yy[k])
+    out.append(best)
+out.sort(reverse=True)
+for sc, x, y, yw in out[:5]:
+    print(f'{sc:.0%}  x={x:.2f} y={y:.2f} yaw={math.degrees(yw):.0f} deg')
+top = out[0]
+
+
+def same(c):
+    dyaw = math.atan2(math.sin(c[3] - top[3]), math.cos(c[3] - top[3]))
+    return math.hypot(c[1] - top[1], c[2] - top[2]) <= 0.3 and abs(dyaw) <= math.radians(15)
+
+
+rivals = [c for c in out[1:5] if not same(c) and c[0] >= top[0] - 0.05]
+clear = top[0] >= 0.5 and not rivals
+print('clear winner' if clear else 'NOT clear (low score or rival poses) -- set the pose by hand')
+if '--set' in sys.argv:
+    if not clear:
+        raise SystemExit(1)
+    pub = n.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
+    t0 = time.time()
+    while pub.get_subscription_count() == 0 and time.time() - t0 < 20:
+        rclpy.spin_once(n, timeout_sec=0.2)
+    msg = PoseWithCovarianceStamped()
+    msg.header.frame_id = 'map'
+    msg.header.stamp = n.get_clock().now().to_msg()
+    msg.pose.pose.position.x, msg.pose.pose.position.y = float(top[1]), float(top[2])
+    msg.pose.pose.orientation.z = math.sin(top[3] / 2)
+    msg.pose.pose.orientation.w = math.cos(top[3] / 2)  # unit quaternion: AMCL rejects others
+    cov = [0.0] * 36
+    cov[0] = cov[7] = 0.02
+    cov[35] = 0.02
+    msg.pose.covariance = cov
+    pub.publish(msg)
+    rclpy.spin_once(n, timeout_sec=0.5)
+    print(f'/initialpose sent: x={top[1]:.2f} y={top[2]:.2f} yaw={math.degrees(top[3]):.0f} deg')
