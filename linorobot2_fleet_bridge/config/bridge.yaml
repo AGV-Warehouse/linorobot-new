@@ -13,6 +13,10 @@ linorobot2_fleet_bridge:
     # most rejoin_radius_m from the robot starts with an approach leg onto that
     # node (planned + followed by Nav2, gated like an edge, inside a robot->node
     # corridor of rejoin_corridor_half_width_m). Farther: rejected.
+    # The approach follows the Nav2 plan inside a corridor of
+    # rejoin_corridor_half_width_m around that plan, so rejoin_radius_m may be
+    # metres ("auto-rejoin from anywhere", e.g. 5.0); its time limit is
+    # navigation_timeout_s + plan length / speed.
     # rejoin_radius_m: arrival_tolerance_m disables it (old behaviour).
     rejoin_radius_m: 0.6
     rejoin_corridor_half_width_m: 0.3

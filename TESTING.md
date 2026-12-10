@@ -903,3 +903,27 @@ controller TF extrapolation errors, robot stopped. (Root cause: a loose power
 wire on the robot, fixed by hand.) Now the fault carries
 `not_ready_reason()` (e.g. "no fresh map->base_footprint TF (stale
 odom->base_footprint or AMCL map->odom); odom stale").
+
+## 35. Long rejoin: approach follows the Nav2 plan (2026-12-09)
+
+`rejoin_radius_m` may now be metres ("auto-rejoin from anywhere"; AGV-01 runs
+5.0). A straight robot->node capsule from far away crosses walls, so once
+`compute_path_to_pose` returns, `Nav2Executor` re-authorizes the guard as a
+corridor of `rejoin_corridor_half_width_m` around THAT plan
+(`RouteGuard::authorize_path`, polyline) and the cmd_vel gate checks every
+command against it. No/empty plan -> `NAVIGATION_FAILED` before any motion
+(the gate requires following). The approach deadline is
+`navigation_timeout_s + plan length / approach speed` (`APPROACH_PLANNED` event
+logs both); a 5 m route at 0.05 m/s needs ~100 s plus turns. Normal edges are
+unchanged (straight corridor, plan must lie inside it). Costmaps, collision
+monitor and sensor checks unchanged.
+
+Unit test `Route.PlannedPathCorridorFollowsTheRouteNotTheShortcut` (L-shaped
+plan: both legs inside, the straight shortcut and off-corridor points outside,
+next edge straight again); `Rejoin.StartDecisionBands` covers 4.8 m with a 5 m
+radius. 35 gtests + 10 launch tests pass. Deployed 2026-12-09, bridge
+`rejoin_radius_m` = 5.0. Not yet run on the robot: a dispatch whose first node
+is a few metres away behind a wall corner -> `ORDER_REJOIN`,
+`APPROACH_PLANNED` (path length > straight distance), robot follows the route
+around the corner, `APPROACH_ARRIVED`, edges run; block every route -> 
+`NAVIGATION_FAILED` with no motion.

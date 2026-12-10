@@ -8,9 +8,11 @@ void Nav2Executor::finish(bool result,unsigned generation) {
   if(generation!=generation_ || !busy_) return;
   busy_=false; following_=false; plan_handle_.reset();follow_handle_.reset();guard_.revoke(); auto callback=std::move(done_); if(callback) callback(result);
 }
-bool Nav2Executor::start(Pose target,std::function<void(bool)> done) {
+bool Nav2Executor::start(Pose target,std::function<void(bool)> done,double plan_corridor,
+                         std::function<void(double)> on_plan) {
   if(busy() || !guard_.active() || !planner_->action_server_is_ready() || !follower_->action_server_is_ready()) return false;
-  busy_=true; done_=std::move(done); const auto generation=++generation_;
+  busy_=true; done_=std::move(done); plan_corridor_=plan_corridor; on_plan_=std::move(on_plan);
+  const auto generation=++generation_;
   Plan::Goal goal; goal.goal.header.frame_id="map"; goal.goal.header.stamp=node_.now();
   goal.goal.pose.position.x=target.x; goal.goal.pose.position.y=target.y;
   goal.goal.pose.orientation.z=std::sin(target.yaw/2); goal.goal.pose.orientation.w=std::cos(target.yaw/2);
@@ -28,7 +30,15 @@ bool Nav2Executor::start(Pose target,std::function<void(bool)> done) {
     if(result.code!=rclcpp_action::ResultCode::SUCCEEDED) {finish(false,generation);return;}
     std::vector<Pose> path;
     for(const auto& p:result.result->path.poses) path.push_back({p.pose.position.x,p.pose.position.y,0});
-    if(!guard_.accepts(path)) {finish(false,generation);return;}
+    if(plan_corridor_>0) {
+      // Follow the planner's route (around walls), gated against a corridor of
+      // the plan itself. No plan / empty plan -> fail before any motion.
+      if(path.empty()) {finish(false,generation);return;}
+      guard_.authorize_path(path,plan_corridor_);
+      double length=0;
+      for(std::size_t i=1;i<path.size();++i) length+=std::hypot(path[i].x-path[i-1].x,path[i].y-path[i-1].y);
+      if(on_plan_) on_plan_(length);
+    } else if(!guard_.accepts(path)) {finish(false,generation);return;}
     Follow::Goal follow; follow.path=result.result->path; follow.controller_id="FollowPath"; follow.goal_checker_id="general_goal_checker";
     auto opts=rclcpp_action::Client<Follow>::SendGoalOptions();
     opts.goal_response_callback=[this,generation](auto handle) {

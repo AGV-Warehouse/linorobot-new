@@ -42,6 +42,19 @@ TEST(Route, ApproachLegUsesItsOwnCapsuleWidth) {
   g.authorize({0,0,0},{2,0,0});                      // next edge: back to the configured width
   EXPECT_FALSE(g.contains({1,0.25,0}));EXPECT_TRUE(g.contains({1,0.1,0}));
 }
+TEST(Route, PlannedPathCorridorFollowsTheRouteNotTheShortcut) {
+  // L-shaped plan around a wall corner: (0,0)->(2,0)->(2,2).
+  RouteGuard g(0.15);
+  g.authorize_path({{0,0,0},{2,0,0},{2,2,0}},0.3);
+  EXPECT_TRUE(g.contains({1,0.2,0}));    // along the first leg
+  EXPECT_TRUE(g.contains({2.2,1,0}));    // along the second leg
+  EXPECT_FALSE(g.contains({1,1,0}));     // the straight-line shortcut through the wall
+  EXPECT_FALSE(g.contains({1,0.4,0}));   // outside the corridor
+  g.authorize({0,0,0},{2,0,0});          // a normal edge afterwards: straight again
+  EXPECT_FALSE(g.contains({2.2,1,0}));
+  EXPECT_THROW(g.authorize_path({},0.3),std::invalid_argument);
+  g.revoke();EXPECT_FALSE(g.contains({1,0,0}));
+}
 TEST(Orders, OldCompletedOrderNeverRunsAgain) {
   Journal j(":memory:");OrderBook b(j);b.cancel();auto o=sample();
   o["nodes"][1]["released"]=true;o["edges"][0]["released"]=true;

@@ -66,6 +66,7 @@ TEST(Rejoin, StartDecisionBands) {
   EXPECT_EQ(start_decision(0.8,0.12,0.6),StartDecision::Reject);
   EXPECT_EQ(start_decision(std::nan(""),0.12,0.6),StartDecision::Reject);
   EXPECT_EQ(start_decision(0.3,0.12,0.12),StartDecision::Reject);     // rejoin disabled = old behaviour
+  EXPECT_EQ(start_decision(4.8,0.12,5.0),StartDecision::Rejoin);      // auto-rejoin from anywhere
 }
 TEST(Rejoin, ApproachHeadingThetaThenSecondNodeThenRobotToNode) {
   const Pose robot{0,0,0}, node{1,0,0.7}, second{1,2,0};
