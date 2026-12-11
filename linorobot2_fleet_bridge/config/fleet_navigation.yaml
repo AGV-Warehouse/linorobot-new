@@ -324,20 +324,44 @@ collision_monitor:
       visualize: true
       enabled: true
       sources_names: [scan]
-    # Camera stop zone: front edge of the footprint (x 0.275) to 0.35 m ahead,
-    # 0.6 m wide. Catches what the lidar plane misses (table tops, stool
-    # seats). FootprintApproach stops ~2.5 cm before contact at 0.05 m/s,
-    # closer than the D435i can measure (~0.2 m), so the camera needs its own
-    # zone. Camera points = depth pixels inside detector boxes
-    # (object_detector.py, camera.launch.py).
+    # Camera stop zone, by motion (velocity_polygon):
+    # - forward: front edge of the footprint (x 0.275) to 0.35 m ahead, 0.6 m
+    #   wide. Catches what the lidar plane misses (table tops, stool seats);
+    #   FootprintApproach stops ~2.5 cm before contact at 0.05 m/s, closer than
+    #   the D435i can measure (~0.2 m), so the camera needs its own zone.
+    # - turning in place / reversing: only a circle of the corner sweep
+    #   (sqrt(0.275^2+0.275^2) = 0.389 m) + 3 cm. A fixed rectangle ahead blocked
+    #   SAFE in-place turns next to furniture (fleet-225ea83d, 2026-12-11: couch
+    #   0.431 m from the centre, turn flickered stop/continue until "Failed to
+    #   make progress").
+    # Camera points = depth pixels inside detector boxes (object_detector.py).
     CameraStop:
-      type: polygon
+      type: velocity_polygon
       action_type: stop
-      points: "[[0.625, 0.30], [0.625, -0.30], [0.275, -0.30], [0.275, 0.30]]"
       min_points: 4
       visualize: true
       enabled: true
       sources_names: [camera]
+      holonomic: false
+      velocity_polygons: [turning, forward, reversing]
+      turning:
+        points: "[[0.420, 0.000], [0.388, 0.161], [0.297, 0.297], [0.161, 0.388], [0.000, 0.420], [-0.161, 0.388], [-0.297, 0.297], [-0.388, 0.161], [-0.420, 0.000], [-0.388, -0.161], [-0.297, -0.297], [-0.161, -0.388], [-0.000, -0.420], [0.161, -0.388], [0.297, -0.297], [0.388, -0.161]]"
+        linear_min: -0.005
+        linear_max: 0.005
+        theta_min: -2.0
+        theta_max: 2.0
+      forward:
+        points: "[[0.625, 0.30], [0.625, -0.30], [0.275, -0.30], [0.275, 0.30]]"
+        linear_min: 0.005
+        linear_max: 1.0
+        theta_min: -2.0
+        theta_max: 2.0
+      reversing:
+        points: "[[0.420, 0.000], [0.388, 0.161], [0.297, 0.297], [0.161, 0.388], [0.000, 0.420], [-0.161, 0.388], [-0.297, 0.297], [-0.388, 0.161], [-0.420, 0.000], [-0.388, -0.161], [-0.297, -0.297], [-0.161, -0.388], [-0.000, -0.420], [0.161, -0.388], [0.297, -0.297], [0.388, -0.161]]"
+        linear_min: -1.0
+        linear_max: -0.005
+        theta_min: -2.0
+        theta_max: 2.0
     observation_sources:
     - scan
     - camera
