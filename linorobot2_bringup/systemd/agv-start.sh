@@ -92,7 +92,9 @@ case "$1" in
         fi
       done
     ) &
-    echo "agv-start: fleet stack on $MAP (bridge starts BLOCKED: run fleet/reconcile)"
+    # Confirm the pose from the lidar and (opt-in) reconcile once after boot.
+    "$REPO/linorobot2_bringup/systemd/agv-fleet-ready.sh" &
+    echo "agv-start: fleet stack on $MAP (bridge starts BLOCKED; agv-fleet-ready.sh may reconcile)"
     exec ros2 launch linorobot2_fleet_bridge fleet.launch.py map:="$MAP" \
       bridge_config:="$CONFIG" start_hardware:=false
     ;;

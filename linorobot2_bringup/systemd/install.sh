@@ -25,6 +25,9 @@ FLEET_MQTT_PASSWORD=
 # AGV_MAP=/home/hjt-2/linorobot2_ws/src/linorobot-new/linorobot2_navigation/maps/map_new.yaml
 # 1 = publish FAKE battery/safety (no e-stop!) so the bridge goes ONLINE. Test only.
 AGV_FLEET_TEST_INPUTS=0
+# 1 = after boot, reconcile automatically IF the lidar confirms the pose
+# (scan fit >= 60 %, relocalizing once if needed). Boot only.
+AGV_FLEET_AUTO_RECONCILE=0
 ENV
   echo "Created /etc/agv/fleet.env -- set FLEET_MQTT_PASSWORD in it (sudo nano /etc/agv/fleet.env)."
 fi

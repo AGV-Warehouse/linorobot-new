@@ -920,3 +920,30 @@ Run 2026-12-09 after the EKF runaway + reboot (pose_keeper had restored
 within 6 cm / 2 deg -> set; scan_map_fit 77 %; fleet reconciled. on_free_cell
 checked on a 4x4 grid (free, wall, unknown, the runaway pose). The pose_keeper
 change takes effect on the next agv-fleet / agv-navigation start.
+
+## 34. Unattended boot: confirm the pose, then (opt-in) reconcile
+
+Why: after every power loss (2026-12-09 20:20, 12-10 19:57, 12-11 01:03 -- none
+ended with a clean shutdown) the robot came back blocked (`ROBOT_NOT_READY`,
+shown Offline in the portal) and usually mislocalized (pose_keeper restores the
+last SAVED pose; the robot had been moved): someone had to relocalize and run
+/fleet/reconcile each time.
+
+What changed: `agv-start.sh fleet` starts `systemd/agv-fleet-ready.sh` in the
+background. It waits for fleet Nav2 and a map pose, scores the pose with
+`scan_map_fit.py`, runs `relocalize.py --set` if the fit is below
+`AGV_FLEET_MIN_FIT` (60 %; relocalize only sets a single clear winner), and --
+only if the fit is then >= 60 % and `AGV_FLEET_AUTO_RECONCILE=1` in
+/etc/agv/fleet.env -- calls /fleet/reconcile, retrying every 30 s for up to 1 h
+(it needs the broker, which may still be booting). If the pose cannot be
+confirmed it does NOT reconcile and logs why (`journalctl -u agv-fleet | grep
+agv-fleet-ready`). Boot only: faults during operation still latch and need a
+manual reconcile.
+
+Enable (once): `echo AGV_FLEET_AUTO_RECONCILE=1 | sudo tee -a /etc/agv/fleet.env`
+
+Run 2026-12-11 (helper by hand, AGV_FLEET_AUTO_RECONCILE=1, robot idle): "restored
+pose fits the scan at 64% (need 60%)" -> "reconciled after boot". The
+relocalize branch is relocalize.py --set, run successfully the same night
+(84 %, 70 % clear winners) and correctly refusing an ambiguous scene (five
+74-76 % candidates). Not yet seen across a real reboot.
