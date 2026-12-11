@@ -73,6 +73,10 @@ private:
   // tolerance_) start with an approach leg onto that node.
   double rejoin_radius_=0.6, rejoin_corridor_=0.3;
   std::string approach_order_id_;  // orderId whose approach leg has been started
+  // A server startPause (not a cancelOrder) is what keeps the robot paused: a
+  // finished cancelOrder restores this instead of leaving paused=true forever
+  // (2026-12-11: robot sat paused, no error, after a cancel + new order).
+  bool explicit_pause_=false;
   double max_age_=2, tolerance_=0.12, max_speed_=0.05, max_turn_=0.25;
   double max_acceleration_=0.05, max_deceleration_=0.1;
   double initial_pose_covariance_xy_=0.25, initial_pose_covariance_yaw_=0.0685;
