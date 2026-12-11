@@ -37,6 +37,17 @@ inline Pose approach_target(Pose robot, Pose node, bool has_theta, const Pose* s
   return node;
 }
 
+// lastNodeId to report. During an order VDA5050 wants the last TRAVERSED node
+// even mid-edge, so it is kept. Idle, a node is only reported while the robot
+// is within `tolerance` of it: after a cancel/reconcile, a reboot or being
+// carried away, the old point would otherwise stick and the fleet server would
+// place the robot there. "" = no node (sequence 0).
+inline bool report_last_node(bool order_active, bool pose_known, Pose node, Pose robot,
+                             bool robot_localized, double tolerance) {
+  if(order_active) return true;
+  return pose_known && robot_localized && std::hypot(node.x-robot.x,node.y-robot.y)<=tolerance;
+}
+
 // A matching old TF is not localization confirmation. Both AMCL and TF must
 // advance past the request; AMCL must also report bounded uncertainty.
 class LocalizationConfirmation {

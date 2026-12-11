@@ -11,6 +11,11 @@ OrderBook::OrderBook(Journal& journal):journal_(journal) {
     order=j.at("order"); index=j.at("index"); actions=j.at("actions");
     last_message=j.value("lastMessage",order);
     last_node=j.at("lastNodeId"); last_sequence=j.at("lastNodeSequenceId");
+    // Journals from before positions were stored: unknown -> never re-reported.
+    if(j.contains("lastNodePose") && j.at("lastNodePose").is_array()) {
+      const auto& p=j.at("lastNodePose");
+      last_node_pose={p.at(0).get<double>(),p.at(1).get<double>(),0};last_node_pose_known=true;
+    }
     blocked=!order.empty();
     for(auto& action:actions) if(action.at("actionStatus")=="RUNNING" || action.at("actionStatus")=="WAITING") {
       action["actionStatus"]="FAILED";action["resultDescription"]="Process restarted; execution outcome uncertain";
@@ -126,7 +131,9 @@ Json OrderBook::next() const {
 void OrderBook::complete() {
   const auto node=next();
   if(node.is_null()) throw std::logic_error("No released node");
-  last_node=node.at("nodeId"); last_sequence=node.at("sequenceId"); ++index;
+  const auto& p=node.at("nodePosition");
+  set_last_node(node.at("nodeId"),node.at("sequenceId"),{p.at("x").get<double>(),p.at("y").get<double>(),0});
+  ++index;
   if(index==order.at("nodes").size()) journal_.put("completed:"+order.at("orderId").get<std::string>(),"true");
   persist();
 }
@@ -134,9 +141,16 @@ void OrderBook::cancel() {
   if(!order.empty()) journal_.put("cancelled:"+order.at("orderId").get<std::string>(),"true");
   order=Json::object(); index=0; blocked=false; persist();
 }
+void OrderBook::set_last_node(const std::string& id,unsigned sequence,Pose pose) {
+  last_node=id;last_sequence=sequence;last_node_pose=pose;last_node_pose_known=true;
+}
+bool OrderBook::active() const {
+  return !order.empty() && index<order.at("nodes").size();
+}
 void OrderBook::persist() { journal_.put("execution",snapshot().dump()); }
 Json OrderBook::snapshot() const {
   return {{"order",order},{"lastMessage",last_message},{"index",index},{"actions",actions},{"lastNodeId",last_node},
-    {"lastNodeSequenceId",last_sequence},{"paused",paused}};
+    {"lastNodeSequenceId",last_sequence},{"paused",paused},
+    {"lastNodePose",last_node_pose_known?Json::array({last_node_pose.x,last_node_pose.y}):Json()}};
 }
 }

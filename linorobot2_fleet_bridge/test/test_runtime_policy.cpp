@@ -76,3 +76,11 @@ TEST(Rejoin, ApproachHeadingThetaThenSecondNodeThenRobotToNode) {
   const auto t=approach_target(robot,node,false,&second);
   EXPECT_DOUBLE_EQ(t.x,1);EXPECT_DOUBLE_EQ(t.y,0);
 }
+TEST(LastNode, ReportedOnlyWhereTheRobotIsUnlessAnOrderRuns) {
+  const Pose p1{-0.83,1.24,0}, at_p1{-0.80,1.20,0}, elsewhere{0.33,-0.41,0};
+  EXPECT_TRUE(report_last_node(false,true,p1,at_p1,true,0.12));      // idle, standing on it
+  EXPECT_FALSE(report_last_node(false,true,p1,elsewhere,true,0.12)); // idle, carried away: the 2026-12-11 bug
+  EXPECT_FALSE(report_last_node(false,false,p1,at_p1,true,0.12));    // position unknown (old journal)
+  EXPECT_FALSE(report_last_node(false,true,p1,at_p1,false,0.12));    // not localized
+  EXPECT_TRUE(report_last_node(true,true,p1,elsewhere,true,0.12));   // mid-edge: VDA wants the last traversed node
+}
