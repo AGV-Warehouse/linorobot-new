@@ -444,12 +444,15 @@ void BridgeNode::tick() {
           const double yaw_error=std::atan2(std::sin(pose.yaw-robot_.pose.yaw),std::cos(pose.yaw-robot_.pose.yaw));
           if(ok && robot_.ready(max_age_) && std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y)<=tolerance_ &&
              (!heading_required || std::abs(yaw_error)<0.15)) book_->complete();
-          else {book_->blocked=true;error_="NAVIGATION_FAILED";book_->persist();}
+          else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
+                  "arrived off the node or sensors stale":nav_->failure();error_detail_for_=error_;book_->persist();}
         })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}}
       }
     }
   }
-  if(error_!=logged_fault_) {logged_fault_=error_;log_event(fault_category(error_),error_.empty()?"FAULT_CLEARED":error_);}
+  if(error_!=logged_fault_) {logged_fault_=error_;
+    log_event(fault_category(error_),error_.empty()?"FAULT_CLEARED":error_,
+              (!error_.empty() && error_detail_for_==error_ && !error_detail_.empty())?Json{{"reason",error_detail_}}:Json::object());}
   if(connected_ && ++state_ticks_%20==0) {
     // VDA 2.0 requires numeric battery/safety fields. Do not publish fabricated healthy values.
     if(robot_.battery && !robot_.e_stop.empty()) {if(!online_) connection(true);publish_state();}
@@ -483,7 +486,8 @@ void BridgeNode::start_approach(const Json& node,double distance) {
   if(!nav_->start(goal,[this,goal,id=node.value("nodeId",std::string(""))](bool ok){
     if(ok && robot_.ready(max_age_) && std::hypot(goal.x-robot_.pose.x,goal.y-robot_.pose.y)<=tolerance_)
       log_event("execution","APPROACH_ARRIVED",{{"nodeId",id}});  // tick() marks it reached once stopped
-    else {book_->blocked=true;error_="NAVIGATION_FAILED";book_->persist();}
+    else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
+            "approach arrived off the node or sensors stale":"approach: "+nav_->failure();error_detail_for_=error_;book_->persist();}
   },rejoin_corridor_,[this,id=node.value("nodeId",std::string(""))](double length){
     // Follow the Nav2 plan (a straight line from far away crosses walls); allow
     // the travel time on top of navigation_timeout_s for long approaches.
