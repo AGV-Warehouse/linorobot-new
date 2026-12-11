@@ -16,6 +16,8 @@ public:
   void authorize_path(const std::vector<Pose>& path, double half_width);
   void revoke() { active_=false; path_.clear(); }
   bool contains(Pose point) const;
+  double distance(Pose point) const;   // to the authorized line / path (inf if inactive)
+  double half_width() const { return leg_width_; }
   bool accepts(const std::vector<Pose>& path) const;
   bool active() const { return active_; }
 private:

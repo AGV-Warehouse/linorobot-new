@@ -990,3 +990,21 @@ wait for FINISHED -> state `paused: false`, a new order starts without
 stopPause; startPause, then cancelOrder -> still paused until stopPause.
 Built and unit-tested (38 gtests); not yet deployed when written (a bridge
 restart would drop the order waiting at the time).
+
+## 39. NAVIGATION_FAILED says why (2026-12-11)
+
+`fleet-57868144...` (P2 -> Parked, edge R5) failed 80 ms after acceptance with a
+bare `NAVIGATION_FAILED`, shown Offline in the portal. Cause, found by hand: the
+planner could plan R5 but bulged 0.27 m off the edge line around a lidar
+obstacle at (-1.12..-0.96, -0.60..-0.44) -- ~0.26-0.3 m from the R5 line, not in
+map_new (nearest mapped wall 0.71 m), not a camera box (all >= 1.05 m away) --
+and the bridge refuses plans outside the 0.15 m edge corridor. The robot is
+0.275 m half-width, so R5 as drawn is not drivable: move the route or object.
+
+Now `Nav2Executor::failure()` records why a leg failed (planner rejected / no
+path / "planned path leaves the edge corridor: X m off the edge line at (x, y),
+limit W m" / controller rejected / controller aborted), and the bridge puts it
+in the `NAVIGATION_FAILED` event's `reason` and the VDA error's
+`errorDescription` (approach legs prefixed "approach:"). `RouteGuard::distance()`
+/ `half_width()` added; test `Route.DistanceToTheEdgeLineReportsHowFarAPlanStrays`;
+39 gtests pass. Deployed 2026-12-11 02:19 together with section 38.

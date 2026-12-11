@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cmath>
 #include <cstdio>
 #include "linorobot2_fleet_bridge/vda_actions.hpp"
 #include "linorobot2_fleet_bridge/route_guard.hpp"
@@ -73,6 +74,15 @@ TEST(LastNode, JournalWithoutPositionIsUnknown) {
   Journal j(":memory:");
   j.put("execution",R"({"order":{},"lastMessage":{},"index":0,"actions":[],"lastNodeId":"P1","lastNodeSequenceId":2,"paused":true})");
   OrderBook b(j);EXPECT_EQ(b.last_node,"P1");EXPECT_FALSE(b.last_node_pose_known);
+}
+TEST(Route, DistanceToTheEdgeLineReportsHowFarAPlanStrays) {
+  // The R5 failure (2026-12-11): plan bulged 0.27 m off the edge line, limit 0.15.
+  RouteGuard g(0.15);
+  EXPECT_TRUE(std::isinf(g.distance({0,0,0})));
+  g.authorize({0,0,0},{0,2,0});
+  EXPECT_NEAR(g.distance({0.27,1.0,0}),0.27,1e-12);EXPECT_NEAR(g.half_width(),0.15,1e-12);
+  EXPECT_FALSE(g.accepts({{0,0,0},{0.27,1.0,0},{0,2,0}}));
+  g.authorize_path({{0,0,0},{1,0,0}},0.3);EXPECT_NEAR(g.distance({0.5,0.2,0}),0.2,1e-12);
 }
 TEST(Orders, OldCompletedOrderNeverRunsAgain) {
   Journal j(":memory:");OrderBook b(j);b.cancel();auto o=sample();

@@ -17,6 +17,8 @@ public:
   void cancel();
   bool busy() const {return busy_ || pending_goals_ || pending_cancels_ || cancellation_failed_;}
   bool executing() const {return following_;}
+  // Why the last start() ended in failure (empty if it succeeded / still running).
+  const std::string& failure() const {return failure_;}
 private:
   using Plan=nav2_msgs::action::ComputePathToPose;
   using Follow=nav2_msgs::action::FollowPath;
@@ -29,6 +31,7 @@ private:
   double plan_corridor_=0;
   std::function<void(double)> on_plan_;
   bool busy_=false;
+  std::string failure_;
   bool following_=false;
   unsigned generation_=0;
   unsigned pending_goals_=0, pending_cancels_=0;
@@ -42,6 +45,6 @@ private:
       if(response->return_code!=0 && response->return_code!=3) cancellation_failed_=true;
     });
   }
-  void finish(bool result,unsigned generation);
+  void finish(bool result,unsigned generation,const std::string& why="");
 };
 }

@@ -1,6 +1,7 @@
 #include "linorobot2_fleet_bridge/route_guard.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <limits>
 namespace fleet {
 void RouteGuard::authorize(Pose start, Pose end, double half_width) {
   const double w=half_width>0 ? half_width : width_;
@@ -32,6 +33,14 @@ bool RouteGuard::contains(Pose p) const {
   const auto dx=end_.x-start_.x, dy=end_.y-start_.y, length2=dx*dx+dy*dy;
   const auto t=length2>1e-12 ? std::clamp(((p.x-start_.x)*dx+(p.y-start_.y)*dy)/length2,0.0,1.0) : 0.0;
   return std::hypot(p.x-start_.x-t*dx,p.y-start_.y-t*dy)<=leg_width_;
+}
+double RouteGuard::distance(Pose p) const {
+  if (!active_) return std::numeric_limits<double>::infinity();
+  if (path_.empty()) return segment_distance(p,start_,end_);
+  if (path_.size()==1) return std::hypot(p.x-path_[0].x,p.y-path_[0].y);
+  double best=std::numeric_limits<double>::infinity();
+  for (std::size_t i=1;i<path_.size();++i) best=std::min(best,segment_distance(p,path_[i-1],path_[i]));
+  return best;
 }
 bool RouteGuard::accepts(const std::vector<Pose>& path) const {
   if (path.empty()) return false;
