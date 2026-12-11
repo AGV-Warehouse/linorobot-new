@@ -927,3 +927,27 @@ is a few metres away behind a wall corner -> `ORDER_REJOIN`,
 `APPROACH_PLANNED` (path length > straight distance), robot follows the route
 around the corner, `APPROACH_ARRIVED`, edges run; block every route -> 
 `NAVIGATION_FAILED` with no motion.
+
+## 36. lastNodeId no longer sticks to an old point (2026-12-11)
+
+Bug: `lastNodeId` was journalled, restored on every bridge start, never cleared
+by cancel/reconcile, and always reported -- so after a reboot, a reconcile, a
+reconnect or the robot being carried away, the fleet server kept placing AGV-01
+at the old node (P1 / P-START) while it stood at (0.33, -0.41). The server side
+worked around it.
+
+Fix: `OrderBook` stores the last node's position (`lastNodePose`, from the
+order's nodePosition on `complete()` or from initPosition) and journals it.
+`publish_state()` reports `lastNodeId` only via `report_last_node()`: always
+while an order is active (VDA5050: last TRAVERSED node, even mid-edge); idle,
+only if the robot is localized and within `arrival_tolerance_m` of that node,
+else `""` with sequence 0. Journals without a stored position are treated as
+unknown (never re-reported).
+
+Tests: `LastNode.ReportedOnlyWhereTheRobotIsUnlessAnOrderRuns`,
+`LastNode.PositionIsStoredAndSurvivesRestartButCancelDoesNotMoveIt`,
+`LastNode.JournalWithoutPositionIsUnknown`; 38 gtests pass. Deployed
+2026-12-11 (agv-bringup restart -> agv-fleet restart; the boot helper confirmed
+the pose at 63 %, then reconciled by hand). On the server: AGV-01 idle away
+from any node shows no last node (positioned by agvPosition only); after an
+order it shows the node it stopped on while it stays within 0.12 m of it.

@@ -383,7 +383,8 @@ void BridgeNode::tick() {
     const double yaw_error=std::atan2(std::sin(robot_.pose.yaw-localization_target_.yaw),std::cos(robot_.pose.yaw-localization_target_.yaw));
     if(robot_.localized && localization_confirmation_.confirmed(transform_stamp_,now().nanoseconds(),max_age_) &&
        std::hypot(robot_.pose.x-localization_target_.x,robot_.pose.y-localization_target_.y)<=tolerance_ && std::abs(yaw_error)<0.15) {
-      book_->last_node=localization_id_;book_->persist();action_state(id,"initPosition","FINISHED");localize_action_=nullptr;
+      book_->set_last_node(localization_id_,book_->last_sequence,localization_target_);book_->persist();
+      action_state(id,"initPosition","FINISHED");localize_action_=nullptr;
       nomotion_update_->prune_pending_requests();nomotion_pending_=false;
     } else if(RobotState::Clock::now()>localization_deadline_) {action_state(id,"initPosition","FAILED","Localization confirmation timed out");localize_action_=nullptr;
       nomotion_update_->prune_pending_requests();nomotion_pending_=false;}
@@ -537,6 +538,8 @@ void BridgeNode::request_charging(bool on) {
   log_event("execution",on?"CHARGING_REQUESTED":"CHARGING_RELEASED");
 }
 void BridgeNode::publish_state() {
+  const bool report=report_last_node(book_->active(),book_->last_node_pose_known,book_->last_node_pose,
+                                     robot_.pose,robot_.localized,tolerance_);
   Json nodes=Json::array(),edges=Json::array();
   if(!book_->order.empty()) {
     const auto& all=book_->order.at("nodes");
@@ -551,7 +554,7 @@ void BridgeNode::publish_state() {
       {"errorDescription",!error_.empty()?(error_detail_for_==error_ && !error_detail_.empty()?error_detail_:error_):
         (book_->blocked?"Blocked after (re)start: run fleet/reconcile on the robot":not_ready_reason())}});
   Json state={{"orderId",book_->order.value("orderId",std::string(""))},{"orderUpdateId",book_->order.value("orderUpdateId",0)},
-    {"lastNodeId",book_->last_node},{"lastNodeSequenceId",book_->last_sequence},
+    {"lastNodeId",report?book_->last_node:std::string("")},{"lastNodeSequenceId",report?book_->last_sequence:0u},
     {"nodeStates",nodes},{"edgeStates",edges},{"driving",!robot_.stopped()}, {"paused",book_->paused},
     {"actionStates",book_->actions},{"batteryState",{{"batteryCharge",*robot_.battery},{"charging",robot_.charging}}},
     {"operatingMode","AUTOMATIC"},{"errors",errors},

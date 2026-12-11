@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cstdio>
 #include "linorobot2_fleet_bridge/vda_actions.hpp"
 #include "linorobot2_fleet_bridge/route_guard.hpp"
 using namespace fleet;
@@ -54,6 +55,24 @@ TEST(Route, PlannedPathCorridorFollowsTheRouteNotTheShortcut) {
   EXPECT_FALSE(g.contains({2.2,1,0}));
   EXPECT_THROW(g.authorize_path({},0.3),std::invalid_argument);
   g.revoke();EXPECT_FALSE(g.contains({1,0,0}));
+}
+TEST(LastNode, PositionIsStoredAndSurvivesRestartButCancelDoesNotMoveIt) {
+  const auto path=std::string(::testing::TempDir())+"last_node.sqlite";
+  std::remove(path.c_str());
+  {
+    Journal j(path);OrderBook b(j);b.cancel();b.accept(sample(),"map");b.complete();  // reach "a" at (0,0)
+    EXPECT_EQ(b.last_node,"a");EXPECT_TRUE(b.last_node_pose_known);
+    EXPECT_DOUBLE_EQ(b.last_node_pose.x,0);EXPECT_TRUE(b.active());    // horizon node "b": order still active
+    b.cancel();EXPECT_FALSE(b.active());EXPECT_EQ(b.last_node,"a");    // cancel ends it, keeps id+pose; reporting decides
+  }
+  Journal j(path);OrderBook restarted(j);                               // power cut / reboot
+  EXPECT_EQ(restarted.last_node,"a");EXPECT_TRUE(restarted.last_node_pose_known);
+  std::remove(path.c_str());
+}
+TEST(LastNode, JournalWithoutPositionIsUnknown) {
+  Journal j(":memory:");
+  j.put("execution",R"({"order":{},"lastMessage":{},"index":0,"actions":[],"lastNodeId":"P1","lastNodeSequenceId":2,"paused":true})");
+  OrderBook b(j);EXPECT_EQ(b.last_node,"P1");EXPECT_FALSE(b.last_node_pose_known);
 }
 TEST(Orders, OldCompletedOrderNeverRunsAgain) {
   Journal j(":memory:");OrderBook b(j);b.cancel();auto o=sample();
