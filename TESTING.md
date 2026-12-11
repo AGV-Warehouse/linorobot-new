@@ -973,3 +973,20 @@ A turn in place, points at 0.431 m -> passes (0, 0.25); B turn, points at 0.40 m
 passes; E reverse, points ahead -> passes; F camera cloud stopped -> stop.
 Deployed 2026-12-11 (collision monitor logs "Creating VelocityPolygon"). Not yet:
 the same turn on the robot.
+
+## 38. cancelOrder no longer leaves the robot paused (2026-12-11)
+
+Bug: `cancelOrder` shared the `startPause` path (`paused=true` to stop the robot)
+and, when finished, cleared the order but never `paused`. After any cancel the
+robot sat `paused: true` with no error until a `stopPause` came; the next order
+(`fleet-58b9ee45...`, accepted 01:53:43 after a cancel at 01:53:33) never started
+(no controller goal). /battery_state (4.4 Hz) and /fleet/safety_state (5 Hz) from
+fleet_test_inputs were fine.
+
+Fix: `explicit_pause_` is set only by `startPause` and cleared by `stopPause` and
+reconcile; a finished `cancelOrder` sets `paused = explicit_pause_` (logs
+`CANCEL_DONE_UNPAUSED` when it unpauses). Pass on the robot: send cancelOrder,
+wait for FINISHED -> state `paused: false`, a new order starts without
+stopPause; startPause, then cancelOrder -> still paused until stopPause.
+Built and unit-tested (38 gtests); not yet deployed when written (a bridge
+restart would drop the order waiting at the time).

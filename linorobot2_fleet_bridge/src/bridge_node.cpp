@@ -111,7 +111,7 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
       const auto pending=book_->actions;
       fail_node_actions("Locally reconciled");
       for(const auto& a:pending) if(a.at("actionStatus")=="RUNNING") action_state(a.at("actionId"),a.at("actionType"),"FAILED","Locally reconciled");
-      book_->cancel();book_->paused=false;book_->persist();error_.clear();log_event("audit","LOCAL_RECONCILED");}
+      book_->cancel();book_->paused=false;explicit_pause_=false;book_->persist();error_.clear();log_event("audit","LOCAL_RECONCILED");}
     response->message=response->success?"Old order discarded locally; ready for a fresh order":"Commissioning, fresh sensors and stationary robot required";
   });
   charging_request_=create_publisher<std_msgs::msg::Bool>("fleet/charging_request",rclcpp::QoS(1).transient_local());
@@ -297,6 +297,7 @@ void BridgeNode::receive_actions(const Json& message) {
     }
     else if(type=="startPause" || type=="cancelOrder") {
       if(type=="cancelOrder") fail_node_actions("Order cancelled");
+      else explicit_pause_=true;
       book_->paused=true;nav_->cancel();book_->persist();
       // tick waits for real odometry to confirm stationary before FINISHED.
     } else if(type=="stopPause") {
@@ -304,7 +305,7 @@ void BridgeNode::receive_actions(const Json& message) {
         return a.at("actionStatus")=="RUNNING" && (a.at("actionType")=="startPause" || a.at("actionType")=="cancelOrder");});
       if(!commissioned_ || !connected_ || pending_stop || nav_->busy() || !robot_.stopped() ||
          !localize_action_.is_null() || !robot_.ready(max_age_) || book_->blocked) action_state(id,type,"FAILED","Reconciliation/fresh sensors and completed stop required");
-      else {book_->paused=false;book_->persist();action_state(id,type,"FINISHED");}
+      else {book_->paused=false;explicit_pause_=false;book_->persist();action_state(id,type,"FINISHED");}
     } else if(type=="initPosition") {
       if(nav_->busy() || !robot_.stopped() || !localize_action_.is_null() || !book_->next().is_null() ||
          std::chrono::duration<double>(RobotState::Clock::now()-robot_.velocity_at).count()>max_age_)
@@ -395,7 +396,11 @@ void BridgeNode::tick() {
       const auto type=a.at("actionType").get<std::string>();
       const auto pending=action_deadlines_.find(a.at("actionId").get<std::string>());
       if(pending==action_deadlines_.end() || robot_.velocity_at<=pending->second-std::chrono::seconds(10)) continue;
-      if(type=="cancelOrder") {const bool blocked=book_->blocked;book_->cancel();book_->blocked=blocked;book_->persist();action_state(a.at("actionId"),type,"FINISHED");}
+      if(type=="cancelOrder") {const bool blocked=book_->blocked;book_->cancel();book_->blocked=blocked;
+        // Cancel ends the order; it is not a pause. Stay paused only if the
+        // server sent startPause (and no stopPause since).
+        book_->paused=explicit_pause_;book_->persist();action_state(a.at("actionId"),type,"FINISHED");
+        if(!explicit_pause_) log_event("execution","CANCEL_DONE_UNPAUSED");}
       if(type=="startPause") action_state(a.at("actionId"),type,"FINISHED");
     }
   }
