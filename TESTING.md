@@ -951,3 +951,25 @@ Tests: `LastNode.ReportedOnlyWhereTheRobotIsUnlessAnOrderRuns`,
 the pose at 63 %, then reconciled by hand). On the server: AGV-01 idle away
 from any node shows no last node (positioned by agvPosition only); after an
 order it shows the node it stopped on while it stays within 0.12 m of it.
+
+## 37. Camera stop zone by motion: in-place turns next to furniture (2026-12-11)
+
+Failure: `fleet-225ea83d...` failed (`Failed to make progress` -> `NAVIGATION_FAILED`)
+while turning in place next to the teal couch: the collision monitor logged
+"Robot to stop due to CameraStop polygon" on/off for 20 s. The couch (detected
+as couch/suitcase, 0.42 m from the camera) sat 0.431 m (5th pct 0.441 m) from
+the robot centre -- inside the fixed forward rectangle (0.275-0.625 m ahead), but
+outside the circle the square footprint's corners sweep when turning in place
+(0.389 m). The lidar's nearest return was 0.50 m. The far cardboard boxes were
+not involved.
+
+Fix: `CameraStop` is a `velocity_polygon`: `forward` (linear > 0.005 m/s) keeps the
+rectangle; `turning` (|linear| <= 0.005) and `reversing` use a 16-gon circle of
+radius 0.42 m (corner sweep + 3 cm). Lidar `FootprintApproach` unchanged.
+
+Isolated test (ROS_DOMAIN_ID=78, installed config, points given in base frame):
+A turn in place, points at 0.431 m -> passes (0, 0.25); B turn, points at 0.40 m
+-> stop; C forward, points at 0.431 m ahead -> stop (0, 0); D forward, nothing ->
+passes; E reverse, points ahead -> passes; F camera cloud stopped -> stop.
+Deployed 2026-12-11 (collision monitor logs "Creating VelocityPolygon"). Not yet:
+the same turn on the robot.
