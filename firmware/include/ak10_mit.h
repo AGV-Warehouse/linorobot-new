@@ -1,7 +1,9 @@
 #ifndef AK10_MIT_H
 #define AK10_MIT_H
 
-// CubeMars AK10-9 driver, MIT mode over CAN (Teensy 4.1 CAN2 = pin 0 CRX2 /
+// CubeMars AK-series driver (AK10-9 / AKH70-16, see MOTOR_MODEL in config.h),
+// MIT mode over CAN. Both use the "V3 drive software" protocol: same frames,
+// only the MIT ranges in config.h differ. (Teensy 4.1 CAN2 = pin 0 CRX2 /
 // pin 1 CTX2, or Nucleo-H753ZI FDCAN1 = PD0 RX / PD1 TX, see fdcan_h7.h).
 // The command packing is identical to the known-good bench-test
 // sketch (teensy41_can1_can3_test.ino); this file adds feedback decoding so the

@@ -11,7 +11,7 @@ Update this file whenever wiring or hardware changes.
 |------|--------|
 | Compute | NVIDIA Jetson (this machine, Ubuntu / Linux tegra) |
 | MCU | **Nucleo-H753ZI** (replacing the Teensy 4.1, 2026-10). Same `firmware/`, one PlatformIO env per board: `nucleo_h753zi` / `teensy41` |
-| Motors | 2× CubeMars **AK10-9**, MIT mode over CAN @ 1 Mbps |
+| Motors | 2× CubeMars **AKH70-16** (branch `akh70-16`; was AK10-9 -- `MOTOR_MODEL` in `firmware/include/config.h`), MIT mode over CAN @ 1 Mbps |
 | Lidar | RPLIDAR on `/dev/ttyUSB0`, full 360° minus battery-box mask |
 | IMU | MPU6050 (I2C on the MCU) |
 
@@ -71,6 +71,16 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   in 2026-10.
 
 ## Motors / firmware behavior
+
+- **AKH70-16** (2026-12-11, branch `akh70-16`): CubeMars hollow-shaft planetary,
+  16:1, 21 pole pairs, KV41, 48 V, 26/78 Nm rated/peak, 6.5/19.5 A rated/peak,
+  105 rpm no-load. Same CubeMars "V3 drive software" CAN protocol as the AK10-9
+  (MIT frame and servo status frame identical); MIT ranges differ: V +-13 rad/s
+  (AK10-9: 28), T +-110 Nm (54); P +-12.56 rad, Kp 0-500, Kd 0-5 unchanged.
+  Sources: V3 Drive Software User Manual V1.0.1 MIT "Parameter Range" table,
+  product page. Status-frame speed = int16 x 10 ERPM; output rpm = ERPM/21/16.
+  Before driving: set CAN IDs 0x68/0x69, tape-calibrate ERPM_TO_WHEEL_RADPS,
+  re-check SPIN_TORQUE_FF / OVERCURRENT_AMPS (TESTING.md section 35).
 
 - Boot: firmware sends the MIT "enter motor mode" handshake to both motors
   **unconditionally**, braked immediately. A small boot twitch is expected.

@@ -947,3 +947,41 @@ pose fits the scan at 64% (need 60%)" -> "reconciled after boot". The
 relocalize branch is relocalize.py --set, run successfully the same night
 (84 %, 70 % clear winners) and correctly refusing an ambiguous scene (five
 74-76 % candidates). Not yet seen across a real reboot.
+
+## 35. AKH70-16 motors (branch akh70-16)
+
+What changed: `firmware/include/config.h` selects the motor with `MOTOR_MODEL`
+(default `MOTOR_AKH70_16`; `-DMOTOR_MODEL=MOTOR_AK10_9` builds the old one).
+The AKH70-16 uses the same CubeMars V3 CAN protocol as the AK10-9 -- the
+manual's `pack_cmd` layout, field widths and extended MIT ID (`0x800|id`) are
+identical to `ak10_mit.h` -- so only the MIT ranges change: V +-13 rad/s
+(was 28), T +-110 Nm (was 54); P +-12.56, Kp 0-500, Kd 0-5 unchanged (V3 Drive
+Software User Manual V1.0.1, MIT "Parameter Range" table). The wheel-speed
+scale starts at the manual's formula, 10 ERPM/count / 21 pole pairs / 16:1 =
+0.003117 rad/s per count -- UNCALIBRATED (the same formula is 2.23x off the
+AK10-9's tape-tested value). Gains, torque FF, overcurrent threshold and the
+0x68/0x69 IDs are unchanged and must be re-checked on the new motors.
+
+Bench checks (no hardware):
+```bash
+cd firmware/host_sim && g++ -std=c++14 -Wall -Wextra -Istub -I../include sim_boot.cpp -o sim_boot && ./sim_boot   # AKH70-16: ALL SCENARIOS PASS
+g++ -std=c++14 -Wall -Wextra -DMOTOR_MODEL=MOTOR_AK10_9 -Istub -I../include sim_boot.cpp -o sim_ak10 && ./sim_ak10  # AK10-9: PASS
+```
+Plus a packing check: ranges V13/T110/P12.56/Kd5, ERPM scale 0.003117, 0.05 m/s
+(0.833 rad/s) round-trips within one 12-bit LSB. It also showed that an
+AKH70-16 reading AK10-9-range commands would run at 0.46x speed.
+
+On the robot, in order, wheels OFF the floor until step 5:
+1. Set the motor CAN IDs to 0x68 (left) / 0x69 (right) with the CubeMars tool
+   (or change LEFT/RIGHT_MOTOR_ID / _CMD_ID in config.h), and select MIT mode.
+2. Flash: `cd firmware && pio run -e nucleo_h753zi -t upload` (confirm [SUCCESS]).
+3. Boot: wheels do not move at the enable handshake; `ros2 topic echo
+   /motor_current --once --field data` shows frames rx climbing and CAN errors 0/0.
+4. Wheels up, teleop at 0.05 m/s: both wheels turn the right way, break away
+   from rest without lurching (tune SPIN_TORQUE_FF), /motor_current well under
+   OVERCURRENT_AMPS (re-set it to ~2x the normal draw).
+5. Floor, tape test (section 4): drive a measured 1.5 m, divide
+   ERPM_TO_WHEEL_RADPS by (reported / actual), re-flash, repeat to +-0.05 m.
+   Quick cross-check: compare /odom/unfiltered with /odom_rf2o over a drive.
+6. Re-run the turn-rate calibration (section 19) for LR_WHEELS_DISTANCE if the
+   wheels or their mounting changed.

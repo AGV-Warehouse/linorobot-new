@@ -1,4 +1,9 @@
-# linorobot2 base firmware — AK10-9 (MIT mode)
+# linorobot2 base firmware — CubeMars AKH70-16 / AK10-9 (MIT mode)
+
+> Motor model is selected by `MOTOR_MODEL` in `include/config.h` (AKH70-16 by
+> default on the `akh70-16` branch, `-DMOTOR_MODEL=MOTOR_AK10_9` for the old
+> motors). Both speak the same CubeMars V3 protocol; only the MIT ranges and
+> gearing differ. See HARDWARE.md "Motors / firmware behavior".
 
 Builds for a **Teensy 4.1** (`-e teensy41`) or a **Nucleo-H753ZI**
 (`-e nucleo_h753zi`, see "Nucleo-H753ZI" below). Everything except the CAN

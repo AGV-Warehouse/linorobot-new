@@ -13,8 +13,13 @@
 #define LR_WHEELS_DISTANCE   0.3963    // meters, effective (see above)
 
 // ---------------------------------------------------------------------------
-// AK10-9 actuators (CubeMars, MIT mode over CAN). Values copied from the
+// CubeMars actuators (MIT mode over CAN): AKH70-16 on this branch, AK10-9
+// before (MOTOR_MODEL below). IDs/gains were set on the AK10-9s with the
 // known-good bench-test sketch (teensy41_can1_can3_test.ino).
+//
+// AKH70-16: set each motor's CAN ID to 0x68 (left) / 0x69 (right) with the
+// CubeMars upper-computer tool before first power-up on the robot, or change
+// the IDs here -- factory IDs are not 0x68/0x69.
 //
 // MOTOR1 = LEFT wheel, MOTOR2 = RIGHT wheel.
 // Command IDs are the MIT command frame IDs (extended), one per motor.
@@ -57,20 +62,56 @@
 // so 0.05 m/s commands (0.83 rad/s) get the full 4.0 Nm breakaway torque.
 // TUNING: if crawl-speed lurching appears, lower SPIN_TORQUE_FF in 0.5 Nm
 // steps and re-verify the wheels still break away from rest.
+// AKH70-16: unvalidated -- 4.0 Nm was tuned on the AK10-9s; the 16:1 gearbox
+// likely has more friction. Re-tune with the wheels up (does it break away
+// from rest at 0.05 m/s? does it lurch?) before driving on the floor.
 #define SPIN_TORQUE_FF        4.0f   // Nm feedforward ceiling
 #define SPIN_FF_FULL_RADPS    0.5f   // |v_des| (rad/s) at which full FF applies
 
-// AK10-9 V3 MIT ranges (must match the motor firmware).
-#define P_MIN  (-12.56f)
+// ---------------------------------------------------------------------------
+// Motor model. Both are CubeMars "V3 drive software" actuators with the SAME
+// MIT command frame (ak10_mit.h: [kp12|kd12|p16|v12|t12], extended ID
+// 0x800|id) and the same servo-mode status frame -- only the MIT packing
+// RANGES and the gearing differ, and the ranges MUST match the motor firmware
+// (an AKH70-16 reading AK10-9-range speed commands runs at 13/28 = 0.46x speed).
+// Source: CubeMars "V3 Drive Software User Manual V1.0.1", force-control
+// (MIT) "Parameter Range" table (same rows in the V4 manual), and the
+// AKH70-16 product page (16:1, 21 pole pairs, KV41, 26/78 Nm rated/peak,
+// 6.5/19.5 A rated/peak, 105 rpm no-load at 48 V).
+// Select with -DMOTOR_MODEL=MOTOR_AK10_9 to build for the old motors.
+// ---------------------------------------------------------------------------
+#define MOTOR_AK10_9          1
+#define MOTOR_AKH70_16        2
+#ifndef MOTOR_MODEL
+#define MOTOR_MODEL           MOTOR_AKH70_16
+#endif
+
+#define P_MIN  (-12.56f)            // rad (same on both models)
 #define P_MAX  ( 12.56f)
-#define V_MIN  (-28.0f)             // output-shaft angular velocity, rad/s
-#define V_MAX  ( 28.0f)
-#define T_MIN  (-54.0f)
-#define T_MAX  ( 54.0f)
 #define KP_MIN ( 0.0f)
 #define KP_MAX ( 500.0f)
 #define KD_MIN ( 0.0f)
 #define KD_MAX ( 5.0f)
+
+#if MOTOR_MODEL == MOTOR_AKH70_16
+#define MOTOR_NAME            "AKH70-16"
+#define V_MIN  (-13.0f)             // output-shaft angular velocity, rad/s
+#define V_MAX  ( 13.0f)
+#define T_MIN  (-110.0f)            // output torque, Nm
+#define T_MAX  ( 110.0f)
+#define MOTOR_POLE_PAIRS      21
+#define MOTOR_GEAR_RATIO      16.0f
+#elif MOTOR_MODEL == MOTOR_AK10_9
+#define MOTOR_NAME            "AK10-9"
+#define V_MIN  (-28.0f)
+#define V_MAX  ( 28.0f)
+#define T_MIN  (-54.0f)
+#define T_MAX  ( 54.0f)
+#define MOTOR_POLE_PAIRS      21
+#define MOTOR_GEAR_RATIO      9.0f
+#else
+#error "Unknown MOTOR_MODEL"
+#endif
 
 // In MIT mode the commanded/reported velocity is at the OUTPUT shaft in rad/s,
 // so NO gear ratio / pole-pair conversion is needed (unlike servo/ERPM mode).
@@ -97,7 +138,19 @@
 //   -> 0.01138 (2026-07-20: read 1.11 m over ~1.50 m actual, k=0.74)
 //   -> 0.01237 (2026-07-20 second pass: read 1.38 m over 1.50 m, k=0.92)
 // Re-run the tape test after any wheel/drivetrain change.
-#define ERPM_TO_WHEEL_RADPS  0.01237f   // wheel rad/s per ERPM count (measured)
+//
+// AKH70-16: NOT yet measured. The manual defines the status-frame speed as
+// int16 in units of 10 ERPM and output rpm = ERPM / pole pairs / reduction,
+// giving 10 * 2*pi/60 / (21*16) = 0.003117 wheel rad/s per count. For the
+// AK10-9 the same formula gives 0.00554, but its tape-tested value is 0.01237
+// (2.23x) -- so the formula alone is NOT trusted: run the tape test (or compare
+// /odom/unfiltered with /odom_rf2o on the first drive) before relying on wheel
+// odometry, and replace this with the measured value.
+#if MOTOR_MODEL == MOTOR_AKH70_16
+#define ERPM_TO_WHEEL_RADPS  (10.0f * 6.2831853f / 60.0f / (MOTOR_POLE_PAIRS * MOTOR_GEAR_RATIO))  // = 0.003117, UNCALIBRATED
+#else
+#define ERPM_TO_WHEEL_RADPS  0.01237f   // AK10-9: wheel rad/s per count (measured)
+#endif
 
 // Servo-mode status frame reports motor phase current at buf[4:5] as a signed
 // int16 in units of 0.01 A (per the CubeMars manual). CONFIRM against a clamp
@@ -136,6 +189,8 @@
 // well under 8 A, and a stalled AK10-9 will blow past it within the window.
 // TUNE: log /motor_current during normal driving and set the threshold ~2x the
 // worst normal draw. Depends on CURRENT_LSB_TO_AMP being confirmed.
+// AKH70-16: rated 6.5 A, peak 19.5 A (product page). 8 A is above rated, so a
+// stall still trips it; re-check against /motor_current during normal driving.
 #define OVERCURRENT_AMPS     8.0f    // per-motor stall threshold, amps (TUNE)
 #define OVERCURRENT_MS       1000    // sustained this long -> latch a stop
 
