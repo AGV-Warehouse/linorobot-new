@@ -883,3 +883,220 @@ is installed as above.
 
 **Pass criteria.**
 - `pytest linorobot2_mapping/test/test_mapping_logic.py -q` verifies frontier detection, blacklisting, conflict guard, `sanitize_map_name`, and `slam.launch.py` `/map` rewrite offline.
+
+## 33. Camera objects in the planning map (things the lidar misses)
+
+What changed: `object_detector.py` now keeps confirmed STATIC objects
+(furniture, boxes, bottles...) on the map while the robot looks away, and only
+forgets one after `miss_limit` (10) frames in which its spot was in view,
+unoccluded by the depth image, and it was not detected. Dynamic classes
+(people, animals, vehicles) are tracked and labelled but never stamped and
+still expire 30 s after the last sighting. Footprints of static objects (a
+square of the object's width, min 0.2 m, 5 cm grid) go out latched on
+`/detected_object_boxes` at most every 2 s and only on change;
+`object_boxes.py` stamps them into `/map_nav` next to the operator app's boxes
+(each source replaces only its own list), so both the normal and the fleet
+global costmap plan around them. Skipped: objects whose bottom is above
+`max_obstacle_bottom` (0.6 m) and `map_exclude` classes (default
+`refrigerator`, what white doors get labelled here: stamping one would close a
+doorway). The map page on :8000 draws the stamped boxes in orange and labels
+every tracked object. The local costmap is unchanged (lidar only), so this
+steers the PLANNER around the object; it is not a close-range safety stop.
+
+```bash
+python3 linorobot2_bringup/scripts/object_detector.py --selftest     # PASS
+python3 linorobot2_navigation/scripts/object_boxes.py --selftest     # PASS
+ros2 topic echo /detected_object_boxes --once --qos-durability transient_local
+```
+
+Pass criteria (robot localized, `camera.launch.py` + navigation running):
+put a chair/box the lidar cannot see well (e.g. table, stool) in view; within a
+few seconds the detector logs `1 camera objects in the planning map`,
+object_boxes logs `1 object boxes from the camera`, the map page shows an orange
+box there, and a goal behind it plans around it. Turn the robot away: the box
+stays. Remove the object and look at the spot: the box disappears in ~2 s.
+
+Run 2026-12-06: both selftests PASS. Isolated (ROS_DOMAIN_ID=77, fake map):
+`/map_nav` went 0 -> 100 (app box) -> 200 (app + camera box) -> 100 after the
+camera list was cleared; the map page's meta.json carried the camera box and a
+`chair` label. Live on the robot (map_frame:=base_footprint, because the Nucleo
+was off USB so there was no odom/map): YOLOX-s TensorRT 7.8 Hz, one object
+~2 m ahead published as a 0.7 m box.
+
+Re-run 2026-12-06 with the fleet stack (fleet.launch.py, AMCL at (-1.27, 0.17)):
+the stool was tracked as `chair` at map (0.95, 0.12) and stamped as the box
+[0.6, -0.25, 1.3, 0.45]; the fleet stack's object_boxes logged `1 object boxes
+from the camera`; a `cat` at (2.77, -0.90) was labelled but not stamped
+(dynamic class). First version republished the box every 2 s from depth
+jitter, each one a full /map_nav reload for the global costmap; fixed with a
+10 cm hysteresis (republish only on appear/vanish or >10 cm moves): 4 updates
+in ~60 s, all count changes. Detector 5.7-6.6 Hz, 36 ms/inference. Not yet
+checked: planning around the box (needs a goal), forgetting on removal.
+
+Camera view on the map page (2026-12-06): `http://<robot-ip>:8000` now shows
+the detector's annotated image (boxes + labels) under the map. `map_viewer.py`
+subscribes to `/detections/image` only while a browser requests `/camera.jpg`
+(dropped 10 s after the last request) and serves it as JPEG (~31 KB);
+`object_detector.py` only draws/publishes that image while something is
+subscribed, so `debug_image` now defaults to true at no idle cost. Pass: open
+the page with `camera.launch.py` running; the camera panel updates a few times
+a second; with no detector, it says "waiting for the camera". Run: endpoint
+returned 204 on the first request (subscription starting), then 200 with
+30-32 KB frames; detector 5.5 Hz. Not screenshot-checked (headless chromium is
+a snap here and failed to write the screenshot).
+
+## 34. Camera stop zone in the fleet collision monitor
+
+What changed: `object_detector.py` publishes `/detections/points`
+(`sensor_msgs/PointCloud2`, camera optical frame, image stamp): a 10x10 sample
+of the depth inside every detection box, keeping only pixels within 0.4 m of
+the box's median depth, every processed frame (an empty cloud when nothing is
+seen). The fleet branch `claude/fleet-camera-stop` (fleet_navigation.yaml) adds
+it to the collision monitor as source `camera` (heights 0.03-0.6 m in
+base_footprint) feeding a new `CameraStop` stop polygon from the front edge
+(x 0.275) to 0.35 m ahead, 0.6 m wide; the lidar keeps `FootprintApproach`.
+Fail-safe: no cloud for 1 s stops the robot, so fleet motion needs
+`camera.launch.py` running. Detections mid-edge now stop the robot even when
+the lidar plane misses the object (it still does not replan around it).
+
+Isolated test 2026-12-06 (ROS_DOMAIN_ID=78, the installed fleet config, fake
+scan/footprint/cloud, 0.05 m/s commanded): empty cloud passes 0.05; object
+0.15 m ahead of the front edge -> 0.0; object 1.25 m ahead passes; floor-height
+points ignored; cloud stopped -> 0.0 after 1 s. Live: cloud 8 Hz, subscribed by
+the fleet collision_monitor (active); 94 real points 1.65-2.39 m ahead, none in
+the zone. Mount then measured (0.30 m high, x 0.075, 15 deg down; HARDWARE.md):
+floor pixels 0.6-0.9 m ahead project to -0.6..-1.3 cm, so the 0.03-0.6 m
+height band is trustworthy.
+Not yet done: a live stop with the robot driving (needs safe-to-move).
+
+## 35. Camera map boxes from measured depth points (2026-12-07)
+
+What changed: the planning-map footprint of a camera object used to be a square
+of its 2D-box width (min 0.2 m, 5 cm grid). Now `points_footprint()` takes the
+detection's depth samples near the object's OWN centre depth (+-0.3 m, so a
+nearer object inside the 2D box cannot capture it), transforms them to `map`,
+keeps those 0.03 m..`max_obstacle_bottom` (0.6) above the floor, and boxes
+their x/y bounds + `map_box_margin` (0.05), on a 2.5 cm grid. No points in that
+band -> not stamped. The tracker smooths the footprint like the position.
+
+Why: route R2 failed against a 0.43 m camera box near P1/S2. Checked on the
+robot: the object is a large teal ottoman / couch end right in front of the
+robot (labelled `suitcase`; the lidar hits it at (-0.13, 1.19), inside the box),
+not in the base map. The box was not too big -- with measured points it is
+0.38 x 0.42 m, i.e. the furniture really blocks R2. The old method did produce
+a wrong box elsewhere: a chair's footprint landed 1.4 m away on the foreground
+ottoman; with the own-depth band it is gone.
+
+`python3 linorobot2_bringup/scripts/object_detector.py --selftest` (PASS) covers
+points_footprint (height band, margin, None), quat_matrix, the own-depth band
+and footprint-based map_boxes. Live: map page boxes
+`[-0.4, 0.975, -0.025, 1.4]` (ottoman), chair at 3 m not stamped (too few low
+points at that range).
+
+## 36. Camera starts at boot (agv-camera.service)
+
+What changed: `linorobot2_bringup/systemd/agv-camera.service` runs
+`agv-start.sh camera` -> `camera.launch.py` (D435i + object detector) after
+`agv-bringup` (Requires/PartOf it, like agv-navigation). The launcher waits up
+to 120 s for the D435i on USB (`lsusb -d 8086:0b3a`), requires
+`~/models/yolox_s.onnx` (its cached TensorRT engine makes startup fast; without
+it the first start builds one for ~8 min), and refuses to start if a RealSense
+node is already running (a manual `camera.launch.py`). `install.sh` installs
+and enables it. Needed by the fleet collision monitor's camera source (no
+camera cloud = robot stops) and for camera boxes in `/map_nav`.
+
+Install (once): `sudo linorobot2_bringup/systemd/install.sh` (idempotent; stop
+any manual camera.launch.py first).
+
+Pass, after `sudo reboot` with nothing started by hand:
+`systemctl is-active agv-camera` = active; the detector logs
+`tensorrt fp16 gpu` and a rate every 30 s (`journalctl -u agv-camera`);
+`ros2 topic hz /detections/points` ~6 Hz; the :8000 page shows the camera view.
+
+## 37. Fleet stack at boot (agv-fleet.service)
+
+What changed: `agv-fleet.service` runs `agv-start.sh fleet` -> `fleet.launch.py`
+(VDA5050 bridge + fleet Nav2) on `AGV_MAP` (default map_new) after agv-bringup.
+It `Conflicts=` agv-navigation (never two Nav2 stacks). Credentials and options
+come from root-only `/etc/agv/fleet.env` (created by `install.sh`, never in the
+repo): FLEET_MQTT_USERNAME, FLEET_MQTT_PASSWORD, optional FLEET_MQTT_CA (default
+~/fleet-ca.crt), AGV_FLEET_CONFIG (~/agv01.yaml), AGV_MAP, and
+AGV_FLEET_TEST_INPUTS=1 to also start `scripts/fleet_test_inputs.py` (FAKE
+battery 80 % / no e-stop -- the bridge does not go ONLINE without battery and
+safety inputs; test only). The launcher waits for /odom/unfiltered, refuses to
+start next to a running bridge, starts `pose_keeper.py` (restores the last saved
+AMCL pose) and a watchdog that re-runs fleet Nav2 `manage_nodes startup` once a
+map pose exists (it aborts and never retries otherwise). The bridge still boots
+BLOCKED: `ros2 service call /fleet/reconcile std_srvs/srv/Trigger` stays a
+deliberate, local step -- after checking the pose.
+
+Install: `sudo linorobot2_bringup/systemd/install.sh fleet` (enables agv-fleet,
+disables agv-navigation; `install.sh navigation` switches back), then set
+FLEET_MQTT_PASSWORD (and AGV_FLEET_TEST_INPUTS) in /etc/agv/fleet.env.
+
+Pass, after `sudo reboot`: `systemctl is-active agv-bringup agv-camera agv-fleet`
+all active, agv-navigation inactive; `journalctl -u agv-fleet` shows
+`MQTT_CONNECTED`, `pose_keeper ... restoring saved pose`, fleet Nav2 "Managed
+nodes are active"; the server shows AGV-01 ONLINE; `python3 scan_map_fit.py`
+scores high (well-localized 66-86 %) before reconciling.
+
+Run 2026-12-09 (launcher by hand with the same env, agv-navigation stopped):
+odom wait, stub, pose_keeper restore, localization + fleet Nav2 active on the
+first try (no watchdog needed), bridge MQTT_CONNECTED. The restored pose was
+STALE (scan fit 19 %): pose_keeper only saves on /amcl_pose, which AMCL
+publishes only after motion, and the robot had been moved. A global scan-to-map
+search found no clear pose (best ~57 % at several places; furniture moved since
+map_new) -> set the pose by hand on the :8000 page. Not yet done: install +
+reboot (needs sudo).
+
+## 38. Camera remount check: floor-plane fit (2026-12-09)
+
+The camera was knocked (it looked down at the lidar dome), then re-fixed at a
+new angle. `python3 camera_floor_check.py` fits a plane to the bottom image
+rows' depth and prints the camera height and downward pitch, independent of
+any TF. Result: 0.21 m, 7.1 deg (residual 1.2 cm) -> camera.launch.py
+`cam_z` 0.21, `cam_pitch` 0.124 (was 0.30 / 15 deg). Pass: after restarting the
+camera, re-running the earlier base-frame floor projection puts floor points at
+|height| < 2 cm. Run it after any knock or remount.
+
+## 39. relocalize.py + pose_keeper ignores off-map poses (2026-12-09)
+
+`relocalize.py` (repo root): whole-map search for the pose that best fits the
+current scan (10 cm x 5 deg, refined), prints the top 5; `--set` publishes
+/initialpose (unit quaternion) only for a clear winner (top >= 50 % and no rival
+pose within 5 points elsewhere). `pose_keeper.py` now subscribes to /map and
+neither saves nor restores a pose that is not on a free cell (off the map,
+in a wall, unknown), logging why.
+
+Run 2026-12-09 after the EKF runaway + reboot (pose_keeper had restored
+(1.43, 190.67)): relocalize.py --set -> 84 % at (0.41, -0.71, -3 deg), all top 5
+within 6 cm / 2 deg -> set; scan_map_fit 77 %; fleet reconciled. on_free_cell
+checked on a 4x4 grid (free, wall, unknown, the runaway pose). The pose_keeper
+change takes effect on the next agv-fleet / agv-navigation start.
+
+## 40. Unattended boot: confirm the pose, then (opt-in) reconcile
+
+Why: after every power loss (2026-12-09 20:20, 12-10 19:57, 12-11 01:03 -- none
+ended with a clean shutdown) the robot came back blocked (`ROBOT_NOT_READY`,
+shown Offline in the portal) and usually mislocalized (pose_keeper restores the
+last SAVED pose; the robot had been moved): someone had to relocalize and run
+/fleet/reconcile each time.
+
+What changed: `agv-start.sh fleet` starts `systemd/agv-fleet-ready.sh` in the
+background. It waits for fleet Nav2 and a map pose, scores the pose with
+`scan_map_fit.py`, runs `relocalize.py --set` if the fit is below
+`AGV_FLEET_MIN_FIT` (60 %; relocalize only sets a single clear winner), and --
+only if the fit is then >= 60 % and `AGV_FLEET_AUTO_RECONCILE=1` in
+/etc/agv/fleet.env -- calls /fleet/reconcile, retrying every 30 s for up to 1 h
+(it needs the broker, which may still be booting). If the pose cannot be
+confirmed it does NOT reconcile and logs why (`journalctl -u agv-fleet | grep
+agv-fleet-ready`). Boot only: faults during operation still latch and need a
+manual reconcile.
+
+Enable (once): `echo AGV_FLEET_AUTO_RECONCILE=1 | sudo tee -a /etc/agv/fleet.env`
+
+Run 2026-12-11 (helper by hand, AGV_FLEET_AUTO_RECONCILE=1, robot idle): "restored
+pose fits the scan at 64% (need 60%)" -> "reconciled after boot". The
+relocalize branch is relocalize.py --set, run successfully the same night
+(84 %, 70 % clear winners) and correctly refusing an ambiguous scene (five
+74-76 % candidates). Not yet seen across a real reboot.

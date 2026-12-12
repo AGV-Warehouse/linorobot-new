@@ -1,0 +1,20 @@
+[Unit]
+Description=AGV fleet stack: VDA5050 bridge + fleet Nav2 (instead of agv-navigation)
+After=agv-bringup.service
+Requires=agv-bringup.service
+PartOf=agv-bringup.service
+# Never two Nav2 stacks: starting one stops the other.
+Conflicts=agv-navigation.service
+
+[Service]
+User=hjt-2
+# Root-only (600): FLEET_MQTT_USERNAME, FLEET_MQTT_PASSWORD, ... (see agv-start.sh)
+EnvironmentFile=/etc/agv/fleet.env
+ExecStart=/home/hjt-2/linorobot2_ws/src/linorobot-new/linorobot2_bringup/systemd/agv-start.sh fleet
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

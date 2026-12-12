@@ -147,6 +147,27 @@ Each of these cost real time; check them first next time.
   /odom/unfiltered`; 3.27 V, no faults, PC samples (`mdw 0xE000101C`,
   resolved with `arm-none-eabi-addr2line -f -e .pio/build/nucleo_h753zi/firmware.elf`)
   in `loop()` / `Uart::read()`. So it can wedge at boot, not only after a flash.
+- **Nucleo link goes silent the moment the motors start (2026-12-07).** A
+  fleet order started driving at 01:08:11 and that was the last I/O on
+  `/dev/ttyACM0` (a tty's mtime is updated on reads/writes, so `stat -c %y
+  /dev/ttyACM0` shows when the link last carried data -- it is NOT proof of a
+  USB re-enumeration). `/odom/unfiltered` stopped, `odom->base_footprint`
+  froze, the fleet bridge raised `SENSOR_OR_SAFETY_LOST` and the collision
+  monitor logged `laser->base_footprint ... extrapolation into the future`.
+  Restarting agv-bringup did NOT bring the session back (agent up, no Nucleo
+  node); a Jetson power-cycle + replug did. The Jetson also lost power outright
+  at 23:22:49 the same night. **Cause: an unstable (loose) power wire**,
+  found and fixed by hand the same night -- not firmware, not USB. If the link
+  or the Jetson drops again as the motors start, check the power wiring first.
+  **Recurred 2026-12-09 19:10:04**: a 0.19 m rejoin approach started and the
+  Nucleo stopped answering in the same second (no /odom/unfiltered, no
+  /motor_current; agent still polling). With no wheel input the EKF dead-
+  reckoned the robot ~85 m away, AMCL followed, and pose_keeper SAVED that
+  pose ((1.4, 190.7)) and restored it after the reboot. Restarting agv-bringup
+  did not recover the Nucleo; a Jetson reboot did. pose_keeper now refuses to
+  save/restore a pose that is not on a free map cell; recover the pose with
+  `python3 relocalize.py --set` (whole-map scan search, sets AMCL only if there
+  is one clear winner; 2026-12-09: 84 %, then scan_map_fit 77 %).
 - **Nav2 navigation never activates** (`Failed to activate local_costmap
   because transform from base_footprint to odom did not become available`,
   `Aborting bringup`): navigation was started while the base had no odom.
@@ -167,3 +188,7 @@ Each of these cost real time; check them first next time.
   wall's inflation and no plan exists. `python3 scan_map_fit.py` scored 34%
   of scan points on map walls. Fix: **Set Pose** at the true position, check
   the score rises, then resend the goal. Do not tune the planner for this.
+  Well-localized reference (2026-12-06, map_new, robot hand-moved then pose
+  set; centre on free space): **65%**. Also: AMCL silently rejects an
+  /initialpose whose quaternion is not unit length ("Received initialpose
+  message is malformed") -- don't hand-copy rounded TF quaternions.

@@ -18,6 +18,21 @@ import os
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+
+def on_free_cell(grid, x, y):
+    """True if (x, y) lies on a FREE cell of the OccupancyGrid. A pose off the
+    map or inside a wall is not a pose to remember: on 2026-12-09 the EKF ran
+    away when the Nucleo link died, AMCL followed it to (1.4, 190.7), this node
+    saved that and restored it after the reboot."""
+    i = grid.info
+    col = math.floor((x - i.origin.position.x) / i.resolution)
+    row = math.floor((y - i.origin.position.y) / i.resolution)
+    if not (0 <= col < i.width and 0 <= row < i.height):
+        return False
+    return grid.data[row * i.width + col] == 0
 
 DEFAULT_POSE_FILE = os.path.expanduser('~/.ros/linorobot2_last_pose.json')
 # Covariance used when restoring: loose enough that AMCL can pull the estimate
@@ -40,6 +55,11 @@ class PoseKeeper(Node):
             PoseWithCovarianceStamped, 'initialpose', 1)
         self.sub = self.create_subscription(
             PoseWithCovarianceStamped, 'amcl_pose', self.on_amcl_pose, 10)
+        self.map = None
+        self.create_subscription(
+            OccupancyGrid, 'map', lambda m: setattr(self, 'map', m),
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                       reliability=ReliabilityPolicy.RELIABLE))
 
         self.restore_pose = None
         if self.get_parameter('restore').value:
@@ -75,6 +95,14 @@ class PoseKeeper(Node):
             return
         self.attempts += 1
         x, y, yaw = self.restore_pose
+        if self.map is None and self.attempts <= 3:
+            return  # give the latched /map a few seconds to arrive first
+        if self.map is not None and not on_free_cell(self.map, x, y):
+            self.get_logger().error(
+                f'saved pose ({x:.2f}, {y:.2f}) is not on a free map cell: NOT '
+                'restoring -- set the pose by hand (map page) or run relocalize.py --set')
+            self.restore_timer.cancel()
+            return
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = 'map'
         msg.header.stamp.sec = 0  # stamp 0 = "latest", avoids TF extrapolation
@@ -102,6 +130,11 @@ class PoseKeeper(Node):
             'y': msg.pose.pose.position.y,
             'yaw': yaw,
         }
+        if self.map is not None and not on_free_cell(self.map, data['x'], data['y']):
+            self.get_logger().warn(
+                f"not saving pose ({data['x']:.2f}, {data['y']:.2f}): not on a free "
+                'map cell (lost localization?)', throttle_duration_sec=30.0)
+            return
         tmp = self.pose_file + '.tmp'
         try:
             os.makedirs(os.path.dirname(self.pose_file), exist_ok=True)
