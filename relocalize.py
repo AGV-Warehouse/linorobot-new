@@ -5,6 +5,7 @@
 # link died), or when pose_keeper restored a stale/garbage pose.
 #   python3 relocalize.py          # search only: prints the best candidates
 #   python3 relocalize.py --set    # also publish /initialpose, ONLY if one clear winner
+#   python3 relocalize.py --set --near "x,y;x,y"  # tie-break with known boot spots
 # Scores every free cell (10 cm grid) x heading (5 deg) by the share of scan
 # points within 10 cm of a map wall, refines the best, and calls it clear when
 # the top candidates agree (within 0.3 m / 15 deg) and score >= 0.5. Reads
@@ -104,6 +105,62 @@ def same(c):
 rivals = [c for c in out[1:5] if not same(c) and c[0] >= top[0] - 0.05]
 clear = top[0] >= 0.5 and not rivals
 print('clear winner' if clear else 'NOT clear (low score or rival poses) -- set the pose by hand')
+# Tie-break with known boot spots (--near "x,y;x,y"): at boot the robot is almost
+# always parked at a station or where it last stopped, so a near-identical score
+# elsewhere in the map should not block it. Search 0.35 m around each spot; accept
+# the best only if it scores >= 0.70 AND beats every other spot by >= 0.10.
+# Otherwise the result stays NOT clear and nothing is set.
+def _arg(name):
+    i = sys.argv.index(name) + 1 if name in sys.argv else 0
+    return sys.argv[i] if 0 < i < len(sys.argv) else ''
+
+
+def _same(a, b):
+    dyaw = math.atan2(math.sin(a[3] - b[3]), math.cos(a[3] - b[3]))
+    return math.hypot(a[1] - b[1], a[2] - b[2]) <= 0.3 and abs(dyaw) <= math.radians(15)
+
+
+spots = []
+for part in _arg('--near').replace(';', ' ').split():
+    try:
+        sx, sy = (float(v) for v in part.split(',')[:2])
+        spots.append((sx, sy))
+    except ValueError:
+        print(f'ignoring bad --near spot {part!r}')
+if not clear and spots:
+    local = []
+    for sx, sy in spots:
+        best = (0.0, sx, sy, 0.0)
+        for y in np.arange(sy - 0.35, sy + 0.351, 0.05):
+            for x in np.arange(sx - 0.35, sx + 0.351, 0.05):
+                if math.hypot(x - sx, y - sy) > 0.35:
+                    continue
+                col, row = int((x - ox) / res), int((y - oy) / res)
+                if not (0 <= col < I.width and 0 <= row < I.height) or grid[row, col] != 0:
+                    continue
+                sc = scores(x, y, yaws)
+                k = int(sc.argmax())
+                if sc[k] > best[0]:
+                    best = (sc[k], x, y, yaws[k])
+        sc0, x0, y0, yw0 = best
+        for dx in np.arange(-0.04, 0.041, 0.02):
+            for dy in np.arange(-0.04, 0.041, 0.02):
+                yy = yw0 + np.radians(np.arange(-4, 4.1, 1))
+                s2 = scores(x0 + dx, y0 + dy, yy)
+                k = int(s2.argmax())
+                if s2[k] > best[0]:
+                    best = (s2[k], x0 + dx, y0 + dy, yy[k])
+        print(f'near spot ({sx:.2f},{sy:.2f}): {best[0]:.0%}  x={best[1]:.2f} y={best[2]:.2f} yaw={math.degrees(best[3]):.0f} deg')
+        local.append(best)
+    local.sort(reverse=True)
+    lead = local[0]
+    others = [c[0] for c in local[1:] if not _same(c, lead)]
+    margin = lead[0] - max(others, default=0.0)
+    if lead[0] >= 0.70 and margin >= 0.10:
+        top, clear = lead, True
+        print(f'clear winner near a known boot spot ({lead[0]:.0%}, {margin:.0%} ahead of the next spot)')
+    else:
+        print(f'no single known spot clearly fits (best {lead[0]:.0%}, {margin:.0%} ahead; need 70% and 10%)')
 if '--set' in sys.argv:
     if not clear:
         raise SystemExit(1)
