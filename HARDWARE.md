@@ -105,7 +105,7 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   cable fixes both.
 - Mount (`base_footprint -> camera_link`, `camera.launch.py` defaults):
   remounted 2026-12-09 -> 0.21 m high, pitched 7.1 deg down (0.124 rad),
-  measured from the depth image's floor plane (see TESTING.md section 32);
+  measured from the depth image's floor plane (see TESTING.md section 38);
   x = 0.075 m from the rotation centre (hand-measured 2026-12-06, 0.20 m behind
   the front edge). Before: 0.30 m, 15 deg. Re-run the floor fit after any knock
   or remount -- the camera got knocked to look down at the lidar once.

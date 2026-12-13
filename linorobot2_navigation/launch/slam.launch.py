@@ -22,6 +22,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import EnvironmentVariable
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.actions import Node
+from nav2_common.launch import RewrittenYaml
 
 
 def generate_launch_description():
@@ -38,7 +39,17 @@ def generate_launch_description():
     )
 
     nav2_config_path = PathJoinSubstitution(
-        [FindPackageShare('linorobot2_navigation'), 'config', 'navigation.yaml']    
+        [FindPackageShare('linorobot2_navigation'), 'config', 'navigation.yaml']
+    )
+
+    # During SLAM there is no object_boxes node publishing /map_nav, so rewrite
+    # global_costmap's static layer back to raw /map (fixes live planning & auto-explore).
+    configured_nav2_params = RewrittenYaml(
+        source_file=nav2_config_path,
+        param_rewrites={
+            'global_costmap.global_costmap.ros__parameters.static_layer.map_topic': '/map',
+        },
+        convert_types=True,
     )
 
     rviz_config_path = PathJoinSubstitution(
@@ -85,7 +96,7 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(navigation_launch_path),
             launch_arguments={
                 'use_sim_time': LaunchConfiguration("sim"),
-                'params_file': nav2_config_path
+                'params_file': configured_nav2_params
             }.items()
         ),
 
