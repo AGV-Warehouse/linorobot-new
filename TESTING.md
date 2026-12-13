@@ -1100,3 +1100,259 @@ pose fits the scan at 64% (need 60%)" -> "reconciled after boot". The
 relocalize branch is relocalize.py --set, run successfully the same night
 (84 %, 70 % clear winners) and correctly refusing an ambiguous scene (five
 74-76 % candidates). Not yet seen across a real reboot.
+
+## 41. Camera stop zone (collision monitor) (2026-12-06)
+
+`fleet_navigation.yaml`: collision monitor source `camera` (PointCloud2
+`detections/points` from linorobot2_bringup `object_detector.py`, heights
+0.03-0.6 m) feeding a new `CameraStop` stop polygon, 0.275-0.625 m ahead,
++-0.30 m wide; `FootprintApproach` is now lidar-only (`sources_names: [scan]`).
+The approach polygon stops ~2.5 cm before contact at 0.05 m/s, inside the
+D435i's ~0.2 m minimum depth, hence a separate zone. Fail-safe: the camera
+cloud missing for `source_timeout` (1 s) stops the robot, so
+`ros2 launch linorobot2_bringup camera.launch.py` must run for fleet motion.
+
+Isolated check (no robot): run collision_monitor with this file under a spare
+ROS_DOMAIN_ID, publish a static odom->base_footprint->camera_color_optical_frame
+TF, a far LaserScan, the footprint and a 0.05 m/s `cmd_vel_smoothed`; pass:
+empty cloud -> `cmd_vel` 0.05, points 0.15 m ahead of the front edge -> 0.0,
+points 1.25 m ahead -> 0.05, floor points (z < 0.03) -> 0.05, cloud stops ->
+0.0 after 1 s. All five passed 2026-12-06. Live stop with the robot driving
+still needs safe-to-move authorization.
+
+## 42. Rejections are never silent (2026-12-06)
+
+Order/instantAction rejections used to log only the first `ORDER_REJECTED`
+code (no reason) and then nothing while the fault stayed latched, so a fleet
+server resending a bad order every second looked like silence. Now:
+- every rejection logs `ORDER_REJECTED_REASON` / `ACTION_REJECTED_REASON` with
+  the reason, `rejectedOrderId`, `orderUpdateId`; identical repeats are
+  summarised every 30 s (`repeatsSinceLastLog`);
+- reasons are specific: the start-node check prints the node, both positions,
+  the distance and `arrival_tolerance_m`; "not ready" lists what is missing
+  (commissioning, MQTT, initPosition running, map TF, battery_state,
+  fleet/safety_state, odom);
+- the VDA5050 state's error carries `errorDescription` (latest reason for the
+  latched code; "Blocked after (re)start: run fleet/reconcile" or the
+  not-ready list otherwise).
+
+Checks: unit test `VdaState.ErrorDescriptionReachesTheServer`; all 31 gtests
+pass when run with `LD_LIBRARY_PATH=$HOME/.local/vda5050/lib` (plain `ctest`
+fails all six for want of that path). Live 2026-12-06 (openTCS resending
+`fleet-55966ea6...-0` at 1 Hz): log showed `First node P-START at (0.556,
+-0.471) is 0.159 m from the robot at (0.398, -0.489); limit arrival_tolerance_m
+0.120`, after two startup reasons (no map TF / odom stale) in the first
+second after the bridge started.
+
+## 43. Fleet costmaps had no map and no lidar (2026-12-07)
+
+`fleet_navigation.yaml` keeps costmap layer topics relative (`map_topic: map_nav`,
+`topic: scan`) so a namespace applies, but relative names resolve under the
+costmap node's namespace: the fleet planner subscribed to
+`/global_costmap/map_nav` and `/global_costmap/scan`, the controller to
+`/local_costmap/scan` -- all with no publisher. The fleet global costmap had no
+static map (no walls, no object boxes) and neither costmap saw the lidar; only
+the collision monitor (which resolves `scan` at the root) did.
+
+Fix: `fleet.launch.py` remaps `/<ns>/global_costmap/{map_nav,scan}` and
+`/<ns>/local_costmap/scan` onto `/<ns>/map_nav` and `/<ns>/scan`
+(`costmap_remaps()`); the YAML stays relative, so namespaced robots still work.
+Absolute `/map_nav` + `/scan` in the YAML would have broken `lab01`/`lab02`.
+
+```bash
+python3 -m pytest -q linorobot2_fleet_bridge/test/test_namespace_launch.py   # 10 passed
+ros2 topic info /map_nav -v | grep "Node name:"      # global_costmap + object_boxes
+ros2 topic info /scan -v | grep "Node name:"         # includes global_costmap, local_costmap
+```
+
+Pass: `/global_costmap/costmap` has the same size as `/map_nav`. Run 2026-12-07:
+both 296x536 @ 0.025 m, origin (-4.23, -7.61); `/global_costmap/map_nav`,
+`/global_costmap/scan`, `/local_costmap/scan` no longer exist. Before this fix
+the camera's object boxes (and the app's) never reached the fleet planner.
+
+## 44. Rejoin the route at order start + rotation counts as progress (2026-12-07)
+
+**Rejoin.** New bridge parameters `rejoin_radius_m` (0.6) and
+`rejoin_corridor_half_width_m` (0.3). Distance `d` from the AMCL pose to the
+first node at order arrival: `d <= arrival_tolerance_m` runs as before;
+`arrival_tolerance_m < d <= rejoin_radius_m` accepts (`ORDER_REJOIN` event) and
+starts with an approach leg; farther is rejected (`ORDER_REJECTED_REASON` names
+`rejoin_radius_m`). `rejoin_radius_m: <arrival_tolerance_m>` restores the old
+behaviour.
+
+Approach leg (`BridgeNode::start_approach`): same `Nav2Executor` as an edge
+(`compute_path_to_pose` -> `follow_path`), so the cmd_vel gate, pause/cancel,
+sensor-age, e-stop and collision monitor apply unchanged; the route guard is a
+capsule from the robot to the node of `rejoin_corridor_half_width_m` instead of
+the edge corridor. Goal heading: the node's theta, else facing the second node,
+else robot -> node. Speed: the first edge's `maxSpeed` / `maxRotationSpeed`
+capped by `max_speed`/`max_turn` (`rotationAllowed` is not applied: turning onto
+the node is the approach). Arrival = within `arrival_tolerance_m` and stopped ->
+the existing first-node completion (`lastNodeId`, `lastNodeSequenceId`, node
+leaves `nodeStates`), then edges as normal. During the approach the state shows
+`driving` from odometry, the old `lastNodeId` and the first node in `nodeStates`.
+Failures: planning failure / path outside the capsule / arriving off the node ->
+`NAVIGATION_FAILED`; overrun -> `NAVIGATION_TIMEOUT` (as mid-edge). One approach
+per order: a second miss blocks with `NAVIGATION_FAILED`.
+
+**Progress checker.** `fleet_navigation.yaml` now uses
+`nav2_controller::PoseProgressChecker` (`required_movement_angle: 0.3`): the
+SimpleProgressChecker ignored turning, so `fleet-97f3fb29...` (an 80 deg turn at
+0.25 rad/s) failed with "Failed to make progress" after 8 s.
+
+Unit tests (run binaries with `LD_LIBRARY_PATH=$HOME/.local/vda5050/lib`):
+`Rejoin.StartDecisionBands`, `Rejoin.ApproachHeadingThetaThenSecondNodeThenRobotToNode`,
+`Route.ApproachLegUsesItsOwnCapsuleWidth`; 34 gtests + 10 launch tests pass.
+Deployed 2026-12-07: controller logs `PoseProgressChecker`, bridge
+`rejoin_radius_m` = 0.6. NOT yet run on the robot (needs dispatch from the fleet
+side with the gateway's `start_offset_limit_m` raised to 0.6):
+1. robot ~0.3 m off a node, dispatch -> `ORDER_REJOIN`, `APPROACH_STARTED`,
+   `APPROACH_ARRIVED`, node reached, edges run;
+2. ~0.8 m off -> rejected (`limit rejoin_radius_m 0.600`) or refused by the gateway;
+3. `cancelOrder` during the approach -> robot stops, order ends, no fault;
+4. object blocking the approach -> `NAVIGATION_FAILED` before/without leaving
+   free space (planner fails or the path leaves the capsule).
+
+## 45. SENSOR_OR_SAFETY_LOST says which input failed (2026-12-07)
+
+`SENSOR_OR_SAFETY_LOST` was logged with no reason, so a stop at the start of a
+rejoin approach (`fleet-5bed5d2c...`, 01:08:11) was blamed on `/amcl_pose`
+being 618 s old. The bridge never uses `/amcl_pose` for readiness (only to
+confirm initPosition); it reads the pose from TF `map`->`base_footprint` every
+tick and checks that TF's age. Actual cause: the Nucleo serial link went silent the
+moment the motors were driven (last I/O on `/dev/ttyACM0` at 01:08:11), the
+micro-ROS agent kept the dead port, `/odom/unfiltered` stopped, and the
+`odom`->`base_footprint` TF froze at 1796623691.943 -> collision monitor and
+controller TF extrapolation errors, robot stopped. (Root cause: a loose power
+wire on the robot, fixed by hand.) Now the fault carries
+`not_ready_reason()` (e.g. "no fresh map->base_footprint TF (stale
+odom->base_footprint or AMCL map->odom); odom stale").
+
+## 46. Long rejoin: approach follows the Nav2 plan (2026-12-09)
+
+`rejoin_radius_m` may now be metres ("auto-rejoin from anywhere"; AGV-01 runs
+5.0). A straight robot->node capsule from far away crosses walls, so once
+`compute_path_to_pose` returns, `Nav2Executor` re-authorizes the guard as a
+corridor of `rejoin_corridor_half_width_m` around THAT plan
+(`RouteGuard::authorize_path`, polyline) and the cmd_vel gate checks every
+command against it. No/empty plan -> `NAVIGATION_FAILED` before any motion
+(the gate requires following). The approach deadline is
+`navigation_timeout_s + plan length / approach speed` (`APPROACH_PLANNED` event
+logs both); a 5 m route at 0.05 m/s needs ~100 s plus turns. Normal edges are
+unchanged (straight corridor, plan must lie inside it). Costmaps, collision
+monitor and sensor checks unchanged.
+
+Unit test `Route.PlannedPathCorridorFollowsTheRouteNotTheShortcut` (L-shaped
+plan: both legs inside, the straight shortcut and off-corridor points outside,
+next edge straight again); `Rejoin.StartDecisionBands` covers 4.8 m with a 5 m
+radius. 35 gtests + 10 launch tests pass. Deployed 2026-12-09, bridge
+`rejoin_radius_m` = 5.0. Not yet run on the robot: a dispatch whose first node
+is a few metres away behind a wall corner -> `ORDER_REJOIN`,
+`APPROACH_PLANNED` (path length > straight distance), robot follows the route
+around the corner, `APPROACH_ARRIVED`, edges run; block every route -> 
+`NAVIGATION_FAILED` with no motion.
+
+## 47. lastNodeId no longer sticks to an old point (2026-12-11)
+
+Bug: `lastNodeId` was journalled, restored on every bridge start, never cleared
+by cancel/reconcile, and always reported -- so after a reboot, a reconcile, a
+reconnect or the robot being carried away, the fleet server kept placing AGV-01
+at the old node (P1 / P-START) while it stood at (0.33, -0.41). The server side
+worked around it.
+
+Fix: `OrderBook` stores the last node's position (`lastNodePose`, from the
+order's nodePosition on `complete()` or from initPosition) and journals it.
+`publish_state()` reports `lastNodeId` only via `report_last_node()`: always
+while an order is active (VDA5050: last TRAVERSED node, even mid-edge); idle,
+only if the robot is localized and within `arrival_tolerance_m` of that node,
+else `""` with sequence 0. Journals without a stored position are treated as
+unknown (never re-reported).
+
+Tests: `LastNode.ReportedOnlyWhereTheRobotIsUnlessAnOrderRuns`,
+`LastNode.PositionIsStoredAndSurvivesRestartButCancelDoesNotMoveIt`,
+`LastNode.JournalWithoutPositionIsUnknown`; 38 gtests pass. Deployed
+2026-12-11 (agv-bringup restart -> agv-fleet restart; the boot helper confirmed
+the pose at 63 %, then reconciled by hand). On the server: AGV-01 idle away
+from any node shows no last node (positioned by agvPosition only); after an
+order it shows the node it stopped on while it stays within 0.12 m of it.
+
+## 48. Camera stop zone by motion: in-place turns next to furniture (2026-12-11)
+
+Failure: `fleet-225ea83d...` failed (`Failed to make progress` -> `NAVIGATION_FAILED`)
+while turning in place next to the teal couch: the collision monitor logged
+"Robot to stop due to CameraStop polygon" on/off for 20 s. The couch (detected
+as couch/suitcase, 0.42 m from the camera) sat 0.431 m (5th pct 0.441 m) from
+the robot centre -- inside the fixed forward rectangle (0.275-0.625 m ahead), but
+outside the circle the square footprint's corners sweep when turning in place
+(0.389 m). The lidar's nearest return was 0.50 m. The far cardboard boxes were
+not involved.
+
+Fix: `CameraStop` is a `velocity_polygon`: `forward` (linear > 0.005 m/s) keeps the
+rectangle; `turning` (|linear| <= 0.005) and `reversing` use a 16-gon circle of
+radius 0.42 m (corner sweep + 3 cm). Lidar `FootprintApproach` unchanged.
+
+Isolated test (ROS_DOMAIN_ID=78, installed config, points given in base frame):
+A turn in place, points at 0.431 m -> passes (0, 0.25); B turn, points at 0.40 m
+-> stop; C forward, points at 0.431 m ahead -> stop (0, 0); D forward, nothing ->
+passes; E reverse, points ahead -> passes; F camera cloud stopped -> stop.
+Deployed 2026-12-11 (collision monitor logs "Creating VelocityPolygon"). Not yet:
+the same turn on the robot.
+
+## 49. cancelOrder no longer leaves the robot paused (2026-12-11)
+
+Bug: `cancelOrder` shared the `startPause` path (`paused=true` to stop the robot)
+and, when finished, cleared the order but never `paused`. After any cancel the
+robot sat `paused: true` with no error until a `stopPause` came; the next order
+(`fleet-58b9ee45...`, accepted 01:53:43 after a cancel at 01:53:33) never started
+(no controller goal). /battery_state (4.4 Hz) and /fleet/safety_state (5 Hz) from
+fleet_test_inputs were fine.
+
+Fix: `explicit_pause_` is set only by `startPause` and cleared by `stopPause` and
+reconcile; a finished `cancelOrder` sets `paused = explicit_pause_` (logs
+`CANCEL_DONE_UNPAUSED` when it unpauses). Pass on the robot: send cancelOrder,
+wait for FINISHED -> state `paused: false`, a new order starts without
+stopPause; startPause, then cancelOrder -> still paused until stopPause.
+Built and unit-tested (38 gtests); not yet deployed when written (a bridge
+restart would drop the order waiting at the time).
+
+## 50. NAVIGATION_FAILED says why (2026-12-11)
+
+`fleet-57868144...` (P2 -> Parked, edge R5) failed 80 ms after acceptance with a
+bare `NAVIGATION_FAILED`, shown Offline in the portal. Cause, found by hand: the
+planner could plan R5 but bulged 0.27 m off the edge line around a lidar
+obstacle at (-1.12..-0.96, -0.60..-0.44) -- ~0.26-0.3 m from the R5 line, not in
+map_new (nearest mapped wall 0.71 m), not a camera box (all >= 1.05 m away) --
+and the bridge refuses plans outside the 0.15 m edge corridor. The robot is
+0.275 m half-width, so R5 as drawn is not drivable: move the route or object.
+
+Now `Nav2Executor::failure()` records why a leg failed (planner rejected / no
+path / "planned path leaves the edge corridor: X m off the edge line at (x, y),
+limit W m" / controller rejected / controller aborted), and the bridge puts it
+in the `NAVIGATION_FAILED` event's `reason` and the VDA error's
+`errorDescription` (approach legs prefixed "approach:"). `RouteGuard::distance()`
+/ `half_width()` added; test `Route.DistanceToTheEdgeLineReportsHowFarAPlanStrays`;
+39 gtests pass. Deployed 2026-12-11 02:19 together with section 49.
+
+## 51. Sync: main + fleet-camera-stop merged into develop (2026-12-12)
+
+What changed:
+- `fleet.launch.py`: `costmap_remaps(namespace, map_topic)` now follows
+  `use_object_boxes`. Before, `use_object_boxes:=false` rewrote the static
+  layer to `map`, but the remap still pointed at `map_nav`, so the planner
+  would have had no map in that mode.
+- `test_namespace_launch.py`: the object_boxes checks used
+  `isinstance(action, ExecuteProcess)`, which every launch_ros `Node` also
+  matches, so `test_use_object_boxes_false_...` failed on develop and the
+  "object_boxes is launched" check could never fail. They now match the
+  `object_boxes` process by name.
+- `CONTROL_MODES.md`: the camera is required for `SAFE_FLEET` motion (the
+  collision monitor stops the robot after 1 s without `detections/points`).
+- TESTING sections renumbered: main's former 27-34 are 33-40, the fleet
+  branch's former 30-39 are 41-50.
+
+Pass criteria:
+- `cd linorobot2_fleet_bridge && python3 -m pytest test/ -q`: all pass.
+- `colcon test --packages-select linorobot2_fleet_bridge`: all gtests pass.
+- On the robot, fleet mode with `agv-camera.service` running: the bridge goes
+  ONLINE and an order drives (camera cloud present). Stop the camera: the
+  robot stops within ~1 s.

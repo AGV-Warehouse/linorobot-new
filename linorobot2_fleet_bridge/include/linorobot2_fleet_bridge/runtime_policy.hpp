@@ -16,6 +16,38 @@ inline double quaternion_yaw(double x,double y,double z,double w) {
   return normalized_yaw(std::atan2(2*(w*z+x*y),1-2*(y*y+z*z)));
 }
 
+// Order start: on the first node, near enough to drive onto it first
+// (rejoin approach), or too far (reject).
+enum class StartDecision { AtNode, Rejoin, Reject };
+inline StartDecision start_decision(double distance, double arrival_tolerance, double rejoin_radius) {
+  if(!std::isfinite(distance) || distance<0) return StartDecision::Reject;
+  if(distance<=arrival_tolerance) return StartDecision::AtNode;
+  if(distance<=rejoin_radius) return StartDecision::Rejoin;
+  return StartDecision::Reject;
+}
+// Rejoin approach goal: the first node, arriving with the node's theta if it
+// has one, else facing the second node (ready for the first edge), else along
+// robot -> node.
+inline Pose approach_target(Pose robot, Pose node, bool has_theta, const Pose* second) {
+  if(has_theta) return node;
+  if(second && std::hypot(second->x-node.x,second->y-node.y)>1e-9)
+    node.yaw=std::atan2(second->y-node.y,second->x-node.x);
+  else if(std::hypot(node.x-robot.x,node.y-robot.y)>1e-9)
+    node.yaw=std::atan2(node.y-robot.y,node.x-robot.x);
+  return node;
+}
+
+// lastNodeId to report. During an order VDA5050 wants the last TRAVERSED node
+// even mid-edge, so it is kept. Idle, a node is only reported while the robot
+// is within `tolerance` of it: after a cancel/reconcile, a reboot or being
+// carried away, the old point would otherwise stick and the fleet server would
+// place the robot there. "" = no node (sequence 0).
+inline bool report_last_node(bool order_active, bool pose_known, Pose node, Pose robot,
+                             bool robot_localized, double tolerance) {
+  if(order_active) return true;
+  return pose_known && robot_localized && std::hypot(node.x-robot.x,node.y-robot.y)<=tolerance;
+}
+
 // A matching old TF is not localization confirmation. Both AMCL and TF must
 // advance past the request; AMCL must also report bounded uncertainty.
 class LocalizationConfirmation {

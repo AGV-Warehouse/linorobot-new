@@ -41,10 +41,13 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   charging_timeout_=declare_parameter("charging_timeout_s",30.0);
   if(!std::isfinite(charging_timeout_) || charging_timeout_<=0) throw std::invalid_argument("Invalid charging timeout");
   const auto width=declare_parameter("centre_corridor_half_width",0.15);
+  rejoin_radius_=declare_parameter("rejoin_radius_m",0.6);
+  rejoin_corridor_=declare_parameter("rejoin_corridor_half_width_m",0.3);
   if(!std::isfinite(max_age_+tolerance_+width+max_speed_+max_turn_+navigation_timeout_+max_acceleration_+max_deceleration_+
                     initial_pose_covariance_xy_+initial_pose_covariance_yaw_) ||
      max_age_<=0 || tolerance_<=0 || width<=tolerance_ || max_speed_<=0 || max_turn_<=0 || navigation_timeout_<=0 ||
-     max_acceleration_<=0 || max_deceleration_<=0 || initial_pose_covariance_xy_<=0 || initial_pose_covariance_yaw_<=0)
+     max_acceleration_<=0 || max_deceleration_<=0 || initial_pose_covariance_xy_<=0 || initial_pose_covariance_yaw_<=0 ||
+     !std::isfinite(rejoin_radius_+rejoin_corridor_) || rejoin_radius_<tolerance_ || rejoin_corridor_<=tolerance_)
     throw std::invalid_argument("Invalid motion/sensor limits");
   auto path=declare_parameter("journal_path",std::string(""));
   if(path.empty()) path=environment("HOME")+"/.ros/linorobot2_fleet/"+serial_+"/execution.sqlite";
@@ -108,7 +111,7 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
       const auto pending=book_->actions;
       fail_node_actions("Locally reconciled");
       for(const auto& a:pending) if(a.at("actionStatus")=="RUNNING") action_state(a.at("actionId"),a.at("actionType"),"FAILED","Locally reconciled");
-      book_->cancel();book_->paused=false;book_->persist();error_.clear();log_event("audit","LOCAL_RECONCILED");}
+      book_->cancel();book_->paused=false;explicit_pause_=false;book_->persist();error_.clear();log_event("audit","LOCAL_RECONCILED");}
     response->message=response->success?"Old order discarded locally; ready for a fresh order":"Commissioning, fresh sensors and stationary robot required";
   });
   charging_request_=create_publisher<std_msgs::msg::Bool>("fleet/charging_request",rclcpp::QoS(1).transient_local());
@@ -126,11 +129,13 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   // Validate with the pinned VDA types, but retain raw optional fields for profile rejection.
   const auto prefix="uagv/v2/"+manufacturer_+"/"+serial_+"/";
   transport_->subscribe(prefix+"order",[this](auto,auto payload){enqueue([this,payload]{
-    try{const Json raw=Json::parse(payload);(void)raw.get<vt::Order>();receive_order(raw);}
-    catch(const std::exception&){stop_fault("ORDER_REJECTED");}});},0);
+    Json raw;
+    try{raw=Json::parse(payload);(void)raw.get<vt::Order>();receive_order(raw);}
+    catch(const std::exception& e){log_rejection("ORDER_REJECTED",raw,e.what());stop_fault("ORDER_REJECTED",e.what());}});},0);
   transport_->subscribe(prefix+"instantActions",[this](auto,auto payload){enqueue([this,payload]{
-    try{const Json raw=Json::parse(payload);validate_instant_actions(raw);receive_actions(raw);}
-    catch(const std::exception&){stop_fault("ACTION_REJECTED");}});},0);
+    Json raw;
+    try{raw=Json::parse(payload);validate_instant_actions(raw);receive_actions(raw);}
+    catch(const std::exception& e){log_rejection("ACTION_REJECTED",raw,e.what());stop_fault("ACTION_REJECTED",e.what());}});},0);
   protocol_->connect(); connected_=protocol_->connected();
   timer_=create_wall_timer(std::chrono::milliseconds(50),[this]{tick();});
   log_event("system","BRIDGE_STARTED",{{"profile","linorobot-straight/1.0"},{"commissioned",commissioned_}});
@@ -145,12 +150,43 @@ void BridgeNode::log_event(const std::string& category,const std::string& code,c
     {"timestampUnixNs",now().nanoseconds()},{"orderId",book_->order.value("orderId",std::string(""))},{"fields",fields}};
   RCLCPP_INFO(get_logger(),"%s",value.dump().c_str());
 }
-void BridgeNode::stop_fault(const std::string& code) {
+void BridgeNode::log_rejection(const std::string& code,const Json& raw,const std::string& reason) {
+  const auto id=raw.is_object()?raw.value("orderId",raw.value("headerId",Json()).dump()):std::string("unparsed");
+  const auto update=raw.is_object()&&raw.contains("orderUpdateId")?raw.at("orderUpdateId").dump():std::string("");
+  const auto key=code+"|"+id+"|"+update+"|"+reason;
+  const auto t=now();
+  if(key==last_reject_key_ && (t-last_reject_log_).seconds()<30.0) {++reject_repeats_;return;}
+  log_event("protocol",code+"_REASON",{{"reason",reason},{"rejectedOrderId",id},{"orderUpdateId",update},
+                                      {"repeatsSinceLastLog",reject_repeats_}});
+  last_reject_key_=key;last_reject_log_=t;reject_repeats_=0;
+}
+std::string BridgeNode::not_ready_reason() const {
+  std::vector<std::string> why;
+  auto age=[](auto at){return std::chrono::duration<double>(RobotState::Clock::now()-at).count();};
+  if(!commissioned_) why.push_back("not commissioned (commissioned: false)");
+  if(!connected_) why.push_back("MQTT not connected");
+  if(!localize_action_.is_null()) why.push_back("initPosition still running");
+  if(!robot_.localized) why.push_back("no fresh map->base_footprint TF (stale odom->base_footprint or AMCL map->odom)");
+  else if(age(robot_.pose_at)>max_age_) why.push_back("map->base_footprint TF stale");
+  if(!robot_.battery) why.push_back("no valid battery_state");
+  else if(age(robot_.battery_at)>max_age_) why.push_back("battery_state stale");
+  if(robot_.e_stop.empty()) why.push_back("no valid fleet/safety_state");
+  else if(!robot_.safety_ok) why.push_back("safety not OK (eStop "+robot_.e_stop+(robot_.field_violation?", field violation)":")"));
+  else if(age(robot_.safety_at)>max_age_) why.push_back("fleet/safety_state stale");
+  if(age(robot_.velocity_at)>max_age_) why.push_back("odom stale");
+  std::string out;for(const auto& w:why) out+=(out.empty()?"":"; ")+w;
+  return out.empty()?"ready":out;
+}
+void BridgeNode::stop_fault(const std::string& code,const std::string& detail) {
   output_->publish(geometry_msgs::msg::Twist());if(nav_->busy()) nav_->cancel();
   const bool changed=!book_->blocked || error_.empty();
   book_->blocked=true;book_->paused=true;
   // Preserve the first fault until reconciliation; avoid cascaded fault log storms.
-  if(changed) {error_=code;logged_fault_=code;book_->persist();log_event(fault_category(code),code);}
+  // Same latched code again (e.g. the server resending a rejected order):
+  // keep the latch, but report the LATEST reason to the server.
+  if(!changed && code==error_ && !detail.empty()) {error_detail_=detail;error_detail_for_=code;}
+  if(changed) {error_=code;error_detail_=detail;error_detail_for_=code;logged_fault_=code;book_->persist();
+    log_event(fault_category(code),code,detail.empty()?Json::object():Json{{"reason",detail}});}
 }
 void BridgeNode::connection(bool on) {
   vt::Connection c{};c.connection_state=on?vt::ConnectionState::ONLINE:vt::ConnectionState::OFFLINE;
@@ -159,7 +195,8 @@ void BridgeNode::connection(bool on) {
 void BridgeNode::receive_order(const Json& order) {
   if(order.at("manufacturer")!=manufacturer_ || order.at("serialNumber")!=serial_ || order.at("version")!="2.0.0")
     throw std::invalid_argument("Order identity/version mismatch");
-  if(!commissioned_ || !connected_ || !localize_action_.is_null() || !robot_.ready(max_age_)) throw std::invalid_argument("Robot not commissioned/ready");
+  if(!commissioned_ || !connected_ || !localize_action_.is_null() || !robot_.ready(max_age_))
+    throw std::invalid_argument("Robot not commissioned/ready: "+not_ready_reason());
   if(std::any_of(book_->actions.begin(),book_->actions.end(),[](const auto& a){return a.at("actionType")=="cancelOrder" && a.at("actionStatus")=="RUNNING";}))
     throw std::invalid_argument("Cancellation must complete before a new order/update");
   if(order.at("nodes").empty()) throw std::invalid_argument("Empty order");
@@ -180,10 +217,23 @@ void BridgeNode::receive_order(const Json& order) {
   }
   if(book_->order.empty()) {
     const auto start=node_pose(order.at("nodes").front());
-    if(std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y)>tolerance_)
-      throw std::invalid_argument("First node is not current position");
+    const double off=std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y);
+    if(start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Reject) {
+      char msg[256];
+      std::snprintf(msg,sizeof msg,"First node %s at (%.3f, %.3f) is %.3f m from the robot at (%.3f, %.3f); "
+        "limit rejoin_radius_m %.3f",order.at("nodes").front().value("nodeId",std::string("?")).c_str(),
+        start.x,start.y,off,robot_.pose.x,robot_.pose.y,rejoin_radius_);
+      throw std::invalid_argument(msg);
+    }
   }
+  const bool fresh=book_->order.empty();
   book_->accept(order,map_);error_.clear();log_event("execution","ORDER_ACCEPTED",{{"orderUpdateId",order.at("orderUpdateId")}});
+  if(fresh) {
+    const auto start=node_pose(order.at("nodes").front());
+    const double off=std::hypot(start.x-robot_.pose.x,start.y-robot_.pose.y);
+    if(start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Rejoin)
+      log_event("execution","ORDER_REJOIN",{{"nodeId",order.at("nodes").front().value("nodeId",std::string(""))},{"distance",off}});
+  }
 }
 void BridgeNode::action_state(const std::string& id,const std::string& type,const std::string& status,const std::string& reason,bool deadline) {
   if(status=="RUNNING" && deadline) action_deadlines_[id]=RobotState::Clock::now()+std::chrono::seconds(10);
@@ -247,6 +297,7 @@ void BridgeNode::receive_actions(const Json& message) {
     }
     else if(type=="startPause" || type=="cancelOrder") {
       if(type=="cancelOrder") fail_node_actions("Order cancelled");
+      else explicit_pause_=true;
       book_->paused=true;nav_->cancel();book_->persist();
       // tick waits for real odometry to confirm stationary before FINISHED.
     } else if(type=="stopPause") {
@@ -254,7 +305,7 @@ void BridgeNode::receive_actions(const Json& message) {
         return a.at("actionStatus")=="RUNNING" && (a.at("actionType")=="startPause" || a.at("actionType")=="cancelOrder");});
       if(!commissioned_ || !connected_ || pending_stop || nav_->busy() || !robot_.stopped() ||
          !localize_action_.is_null() || !robot_.ready(max_age_) || book_->blocked) action_state(id,type,"FAILED","Reconciliation/fresh sensors and completed stop required");
-      else {book_->paused=false;book_->persist();action_state(id,type,"FINISHED");}
+      else {book_->paused=false;explicit_pause_=false;book_->persist();action_state(id,type,"FINISHED");}
     } else if(type=="initPosition") {
       if(nav_->busy() || !robot_.stopped() || !localize_action_.is_null() || !book_->next().is_null() ||
          std::chrono::duration<double>(RobotState::Clock::now()-robot_.velocity_at).count()>max_age_)
@@ -313,7 +364,8 @@ void BridgeNode::tick() {
   }catch(const tf2::TransformException&) {robot_.localized=false;}
   const bool ready=commissioned_ && connected_ && robot_.ready(max_age_) && localize_action_.is_null();
   if(!ready || book_->paused || book_->blocked) {
-    if(nav_->busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST");else nav_->cancel();}
+    // Say WHICH input went stale/unsafe (e.g. odom TF frozen when the base link drops).
+    if(nav_->busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST",not_ready_reason());else nav_->cancel();}
     output_->publish(geometry_msgs::msg::Twist());
   }
   if(!localize_action_.is_null()) {
@@ -332,7 +384,8 @@ void BridgeNode::tick() {
     const double yaw_error=std::atan2(std::sin(robot_.pose.yaw-localization_target_.yaw),std::cos(robot_.pose.yaw-localization_target_.yaw));
     if(robot_.localized && localization_confirmation_.confirmed(transform_stamp_,now().nanoseconds(),max_age_) &&
        std::hypot(robot_.pose.x-localization_target_.x,robot_.pose.y-localization_target_.y)<=tolerance_ && std::abs(yaw_error)<0.15) {
-      book_->last_node=localization_id_;book_->persist();action_state(id,"initPosition","FINISHED");localize_action_=nullptr;
+      book_->set_last_node(localization_id_,book_->last_sequence,localization_target_);book_->persist();
+      action_state(id,"initPosition","FINISHED");localize_action_=nullptr;
       nomotion_update_->prune_pending_requests();nomotion_pending_=false;
     } else if(RobotState::Clock::now()>localization_deadline_) {action_state(id,"initPosition","FAILED","Localization confirmation timed out");localize_action_=nullptr;
       nomotion_update_->prune_pending_requests();nomotion_pending_=false;}
@@ -343,7 +396,11 @@ void BridgeNode::tick() {
       const auto type=a.at("actionType").get<std::string>();
       const auto pending=action_deadlines_.find(a.at("actionId").get<std::string>());
       if(pending==action_deadlines_.end() || robot_.velocity_at<=pending->second-std::chrono::seconds(10)) continue;
-      if(type=="cancelOrder") {const bool blocked=book_->blocked;book_->cancel();book_->blocked=blocked;book_->persist();action_state(a.at("actionId"),type,"FINISHED");}
+      if(type=="cancelOrder") {const bool blocked=book_->blocked;book_->cancel();book_->blocked=blocked;
+        // Cancel ends the order; it is not a pause. Stay paused only if the
+        // server sent startPause (and no stopPause since).
+        book_->paused=explicit_pause_;book_->persist();action_state(a.at("actionId"),type,"FINISHED");
+        if(!explicit_pause_) log_event("execution","CANCEL_DONE_UNPAUSED");}
       if(type=="startPause") action_state(a.at("actionId"),type,"FINISHED");
     }
   }
@@ -361,8 +418,17 @@ void BridgeNode::tick() {
     const auto target=book_->next();
     if(!target.is_null()) {
       auto pose=node_pose(target);
-      if(book_->index==0 && robot_.stopped() && std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y)<=tolerance_) book_->complete();
-      else if(book_->index==0) {book_->blocked=true;error_="START_NODE_POSITION_CHANGED";book_->persist();}
+      if(book_->index==0) {
+        // First node not reached yet: on it (and stopped) -> reached; within
+        // rejoin_radius_ -> approach leg onto it (once per order); else blocked.
+        const double off=std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y);
+        const auto order_id=book_->order.value("orderId",std::string(""));
+        const bool approached=!order_id.empty() && approach_order_id_==order_id;
+        if(off<=tolerance_ && robot_.stopped()) book_->complete();
+        else if(off<=tolerance_ && approached) {}  // approach arrived: wait until stopped
+        else if(!approached && start_decision(off,tolerance_,rejoin_radius_)==StartDecision::Rejoin) start_approach(target,off);
+        else {book_->blocked=true;error_=approached?"NAVIGATION_FAILED":"START_NODE_POSITION_CHANGED";book_->persist();}
+      }
       else {
         const auto& edge=book_->order.at("edges")[book_->index-1];
         edge_speed_=std::min(max_speed_,edge.value("maxSpeed",max_speed_));
@@ -378,16 +444,57 @@ void BridgeNode::tick() {
           const double yaw_error=std::atan2(std::sin(pose.yaw-robot_.pose.yaw),std::cos(pose.yaw-robot_.pose.yaw));
           if(ok && robot_.ready(max_age_) && std::hypot(pose.x-robot_.pose.x,pose.y-robot_.pose.y)<=tolerance_ &&
              (!heading_required || std::abs(yaw_error)<0.15)) book_->complete();
-          else {book_->blocked=true;error_="NAVIGATION_FAILED";book_->persist();}
+          else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
+                  "arrived off the node or sensors stale":nav_->failure();error_detail_for_=error_;book_->persist();}
         })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}}
       }
     }
   }
-  if(error_!=logged_fault_) {logged_fault_=error_;log_event(fault_category(error_),error_.empty()?"FAULT_CLEARED":error_);}
+  if(error_!=logged_fault_) {logged_fault_=error_;
+    log_event(fault_category(error_),error_.empty()?"FAULT_CLEARED":error_,
+              (!error_.empty() && error_detail_for_==error_ && !error_detail_.empty())?Json{{"reason",error_detail_}}:Json::object());}
   if(connected_ && ++state_ticks_%20==0) {
     // VDA 2.0 requires numeric battery/safety fields. Do not publish fabricated healthy values.
     if(robot_.battery && !robot_.e_stop.empty()) {if(!online_) connection(true);publish_state();}
   }
+}
+void BridgeNode::start_approach(const Json& node,double distance) {
+  // Approach leg onto the first node. Same Nav2Executor as an edge: the cmd_vel
+  // gate authorizes it like an edge (executing() + guard), pause/cancel/sensor
+  // age/e-stop/collision monitor all apply. Only the corridor differs: once the
+  // planner returns a route, the guard becomes a corridor of
+  // rejoin_corridor_half_width_m around THAT route (so rejoin_radius_m can be
+  // metres: the robot drives around walls, never through them). Before the
+  // plan exists nothing moves (the gate requires following).
+  const auto& nodes=book_->order.at("nodes");
+  const auto node_at=node_pose(node);
+  const bool has_theta=node.at("nodePosition").contains("theta");
+  Pose second{};const bool has_second=nodes.size()>1;
+  if(has_second) second=node_pose(nodes[1]);
+  const auto goal=approach_target(robot_.pose,node_at,has_theta,has_second?&second:nullptr);
+  const auto& edges=book_->order.at("edges");
+  const Json first_edge=edges.empty()?Json::object():edges[0];
+  edge_speed_=std::min(max_speed_,first_edge.value("maxSpeed",max_speed_));
+  // Turning onto the node is the point of the approach, so the first edge's
+  // rotationAllowed=false does not apply here; its maxRotationSpeed does.
+  edge_turn_=std::min(max_turn_,first_edge.value("maxRotationSpeed",max_turn_));
+  approach_order_id_=book_->order.value("orderId",std::string(""));
+  guard_->authorize(robot_.pose,goal,rejoin_corridor_);
+  log_event("execution","APPROACH_STARTED",{{"nodeId",node.value("nodeId",std::string(""))},{"distance",distance}});
+  if(charging_requested_) request_charging(false);
+  navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(navigation_timeout_*1000));
+  if(!nav_->start(goal,[this,goal,id=node.value("nodeId",std::string(""))](bool ok){
+    if(ok && robot_.ready(max_age_) && std::hypot(goal.x-robot_.pose.x,goal.y-robot_.pose.y)<=tolerance_)
+      log_event("execution","APPROACH_ARRIVED",{{"nodeId",id}});  // tick() marks it reached once stopped
+    else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
+            "approach arrived off the node or sensors stale":"approach: "+nav_->failure();error_detail_for_=error_;book_->persist();}
+  },rejoin_corridor_,[this,id=node.value("nodeId",std::string(""))](double length){
+    // Follow the Nav2 plan (a straight line from far away crosses walls); allow
+    // the travel time on top of navigation_timeout_s for long approaches.
+    const double travel=length/std::max(edge_speed_,1e-3);
+    navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>((navigation_timeout_+travel)*1000));
+    log_event("execution","APPROACH_PLANNED",{{"nodeId",id},{"pathLength",length},{"timeoutS",navigation_timeout_+travel}});
+  })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}
 }
 bool BridgeNode::run_node_actions() {
   const auto pending=book_->pending_node_actions();
@@ -440,6 +547,8 @@ void BridgeNode::request_charging(bool on) {
   log_event("execution",on?"CHARGING_REQUESTED":"CHARGING_RELEASED");
 }
 void BridgeNode::publish_state() {
+  const bool report=report_last_node(book_->active(),book_->last_node_pose_known,book_->last_node_pose,
+                                     robot_.pose,robot_.localized,tolerance_);
   Json nodes=Json::array(),edges=Json::array();
   if(!book_->order.empty()) {
     const auto& all=book_->order.at("nodes");
@@ -449,9 +558,12 @@ void BridgeNode::publish_state() {
   }
   Json errors=Json::array();
   if(!error_.empty() || !robot_.ready(max_age_) || !commissioned_ || book_->blocked)
-    errors.push_back({{"errorType",error_.empty()?"ROBOT_NOT_READY":error_},{"errorLevel","FATAL"}});
+    errors.push_back({{"errorType",error_.empty()?"ROBOT_NOT_READY":error_},{"errorLevel","FATAL"},
+      // Why, for the fleet server/portal (VDA5050 errorDescription).
+      {"errorDescription",!error_.empty()?(error_detail_for_==error_ && !error_detail_.empty()?error_detail_:error_):
+        (book_->blocked?"Blocked after (re)start: run fleet/reconcile on the robot":not_ready_reason())}});
   Json state={{"orderId",book_->order.value("orderId",std::string(""))},{"orderUpdateId",book_->order.value("orderUpdateId",0)},
-    {"lastNodeId",book_->last_node},{"lastNodeSequenceId",book_->last_sequence},
+    {"lastNodeId",report?book_->last_node:std::string("")},{"lastNodeSequenceId",report?book_->last_sequence:0u},
     {"nodeStates",nodes},{"edgeStates",edges},{"driving",!robot_.stopped()}, {"paused",book_->paused},
     {"actionStates",book_->actions},{"batteryState",{{"batteryCharge",*robot_.battery},{"charging",robot_.charging}}},
     {"operatingMode","AUTOMATIC"},{"errors",errors},

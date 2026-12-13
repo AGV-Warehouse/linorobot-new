@@ -69,6 +69,14 @@ private:
   std::string logged_fault_;
   std::map<std::string,RobotState::Clock::time_point> action_deadlines_;
   std::string localization_id_;
+  // Rejoin: orders whose first node is within rejoin_radius_ (but beyond
+  // tolerance_) start with an approach leg onto that node.
+  double rejoin_radius_=0.6, rejoin_corridor_=0.3;
+  std::string approach_order_id_;  // orderId whose approach leg has been started
+  // A server startPause (not a cancelOrder) is what keeps the robot paused: a
+  // finished cancelOrder restores this instead of leaving paused=true forever
+  // (2026-12-11: robot sat paused, no error, after a cancel + new order).
+  bool explicit_pause_=false;
   double max_age_=2, tolerance_=0.12, max_speed_=0.05, max_turn_=0.25;
   double max_acceleration_=0.05, max_deceleration_=0.1;
   double initial_pose_covariance_xy_=0.25, initial_pose_covariance_yaw_=0.0685;
@@ -77,10 +85,19 @@ private:
   void enqueue(std::function<void()> callback);
   void tick();
   void receive_order(const Json& order);
+  void start_approach(const Json& node,double distance);
   void receive_actions(const Json& actions);
   void publish_state();
   void connection(bool online);
-  void stop_fault(const std::string& code);
+  void stop_fault(const std::string& code,const std::string& detail="");
+  // Rejections are logged with their reason (never silently): distinct
+  // (code, orderId, updateId, reason) at once, identical repeats summarised
+  // every 30 s with a count, since a fleet server may resend every second.
+  void log_rejection(const std::string& code,const Json& raw,const std::string& reason);
+  std::string not_ready_reason() const;
+  std::string error_detail_, error_detail_for_, last_reject_key_;  // detail is only valid while error_==error_detail_for_
+  rclcpp::Time last_reject_log_{0,0,RCL_ROS_TIME};
+  unsigned reject_repeats_=0;
   void log_event(const std::string& category,const std::string& code,const Json& fields=Json::object());
   void action_state(const std::string& id,const std::string& type,const std::string& status,const std::string& reason="",bool deadline=true);
   // Starts/advances typed actions of the last reached node; true while they still block motion.

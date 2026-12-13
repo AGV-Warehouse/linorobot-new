@@ -58,3 +58,29 @@ TEST(Localization, QuaternionSignAndWrappedPiPoseConfirmSameHeading) {
   c.observe(200,{-4,0,quaternion_yaw(0,0,-z,-w)},.01,.01,.01,.12);
   EXPECT_TRUE(c.confirmed(200,200,2));
 }
+TEST(Rejoin, StartDecisionBands) {
+  EXPECT_EQ(start_decision(0.05,0.12,0.6),StartDecision::AtNode);
+  EXPECT_EQ(start_decision(0.12,0.12,0.6),StartDecision::AtNode);
+  EXPECT_EQ(start_decision(0.159,0.12,0.6),StartDecision::Rejoin);   // the 2026-12-06 P-START case
+  EXPECT_EQ(start_decision(0.6,0.12,0.6),StartDecision::Rejoin);
+  EXPECT_EQ(start_decision(0.8,0.12,0.6),StartDecision::Reject);
+  EXPECT_EQ(start_decision(std::nan(""),0.12,0.6),StartDecision::Reject);
+  EXPECT_EQ(start_decision(0.3,0.12,0.12),StartDecision::Reject);     // rejoin disabled = old behaviour
+  EXPECT_EQ(start_decision(4.8,0.12,5.0),StartDecision::Rejoin);      // auto-rejoin from anywhere
+}
+TEST(Rejoin, ApproachHeadingThetaThenSecondNodeThenRobotToNode) {
+  const Pose robot{0,0,0}, node{1,0,0.7}, second{1,2,0};
+  EXPECT_DOUBLE_EQ(approach_target(robot,node,true,&second).yaw,0.7);                  // node theta wins
+  EXPECT_NEAR(approach_target(robot,node,false,&second).yaw,std::acos(-1.0)/2,1e-12);    // face the 2nd node
+  EXPECT_NEAR(approach_target(robot,node,false,nullptr).yaw,0.0,1e-12);                  // along robot->node
+  const auto t=approach_target(robot,node,false,&second);
+  EXPECT_DOUBLE_EQ(t.x,1);EXPECT_DOUBLE_EQ(t.y,0);
+}
+TEST(LastNode, ReportedOnlyWhereTheRobotIsUnlessAnOrderRuns) {
+  const Pose p1{-0.83,1.24,0}, at_p1{-0.80,1.20,0}, elsewhere{0.33,-0.41,0};
+  EXPECT_TRUE(report_last_node(false,true,p1,at_p1,true,0.12));      // idle, standing on it
+  EXPECT_FALSE(report_last_node(false,true,p1,elsewhere,true,0.12)); // idle, carried away: the 2026-12-11 bug
+  EXPECT_FALSE(report_last_node(false,false,p1,at_p1,true,0.12));    // position unknown (old journal)
+  EXPECT_FALSE(report_last_node(false,true,p1,at_p1,false,0.12));    // not localized
+  EXPECT_TRUE(report_last_node(true,true,p1,elsewhere,true,0.12));   // mid-edge: VDA wants the last traversed node
+}

@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <cmath>
+#include <cstdio>
 #include "linorobot2_fleet_bridge/vda_actions.hpp"
 #include "linorobot2_fleet_bridge/route_guard.hpp"
 using namespace fleet;
@@ -34,6 +36,54 @@ TEST(Orders, ExtendBaseBeforeReachingDecisionPoint) {
   EXPECT_NO_THROW(b.accept(update,"map"));
 }
 TEST(Route, RejectShortcutOutsideAuthorizedCapsule) {RouteGuard g(0.15);g.authorize({0,0,0},{2,0,0});EXPECT_TRUE(g.accepts({{0,0,0},{1,0.1,0},{2,0,0}}));EXPECT_FALSE(g.accepts({{0,0,0},{1,0.3,0},{2,0,0}}));g.revoke();EXPECT_FALSE(g.contains({1,0,0}));}
+TEST(Route, ApproachLegUsesItsOwnCapsuleWidth) {
+  // Edge corridor 0.15; a rejoin approach authorizes robot->node with 0.3.
+  RouteGuard g(0.15);
+  g.authorize({0,0,0},{0.5,0,0},0.3);
+  EXPECT_TRUE(g.contains({0.25,0.25,0}));EXPECT_FALSE(g.contains({0.25,0.35,0}));
+  g.authorize({0,0,0},{2,0,0});                      // next edge: back to the configured width
+  EXPECT_FALSE(g.contains({1,0.25,0}));EXPECT_TRUE(g.contains({1,0.1,0}));
+}
+TEST(Route, PlannedPathCorridorFollowsTheRouteNotTheShortcut) {
+  // L-shaped plan around a wall corner: (0,0)->(2,0)->(2,2).
+  RouteGuard g(0.15);
+  g.authorize_path({{0,0,0},{2,0,0},{2,2,0}},0.3);
+  EXPECT_TRUE(g.contains({1,0.2,0}));    // along the first leg
+  EXPECT_TRUE(g.contains({2.2,1,0}));    // along the second leg
+  EXPECT_FALSE(g.contains({1,1,0}));     // the straight-line shortcut through the wall
+  EXPECT_FALSE(g.contains({1,0.4,0}));   // outside the corridor
+  g.authorize({0,0,0},{2,0,0});          // a normal edge afterwards: straight again
+  EXPECT_FALSE(g.contains({2.2,1,0}));
+  EXPECT_THROW(g.authorize_path({},0.3),std::invalid_argument);
+  g.revoke();EXPECT_FALSE(g.contains({1,0,0}));
+}
+TEST(LastNode, PositionIsStoredAndSurvivesRestartButCancelDoesNotMoveIt) {
+  const auto path=std::string(::testing::TempDir())+"last_node.sqlite";
+  std::remove(path.c_str());
+  {
+    Journal j(path);OrderBook b(j);b.cancel();b.accept(sample(),"map");b.complete();  // reach "a" at (0,0)
+    EXPECT_EQ(b.last_node,"a");EXPECT_TRUE(b.last_node_pose_known);
+    EXPECT_DOUBLE_EQ(b.last_node_pose.x,0);EXPECT_TRUE(b.active());    // horizon node "b": order still active
+    b.cancel();EXPECT_FALSE(b.active());EXPECT_EQ(b.last_node,"a");    // cancel ends it, keeps id+pose; reporting decides
+  }
+  Journal j(path);OrderBook restarted(j);                               // power cut / reboot
+  EXPECT_EQ(restarted.last_node,"a");EXPECT_TRUE(restarted.last_node_pose_known);
+  std::remove(path.c_str());
+}
+TEST(LastNode, JournalWithoutPositionIsUnknown) {
+  Journal j(":memory:");
+  j.put("execution",R"({"order":{},"lastMessage":{},"index":0,"actions":[],"lastNodeId":"P1","lastNodeSequenceId":2,"paused":true})");
+  OrderBook b(j);EXPECT_EQ(b.last_node,"P1");EXPECT_FALSE(b.last_node_pose_known);
+}
+TEST(Route, DistanceToTheEdgeLineReportsHowFarAPlanStrays) {
+  // The R5 failure (2026-12-11): plan bulged 0.27 m off the edge line, limit 0.15.
+  RouteGuard g(0.15);
+  EXPECT_TRUE(std::isinf(g.distance({0,0,0})));
+  g.authorize({0,0,0},{0,2,0});
+  EXPECT_NEAR(g.distance({0.27,1.0,0}),0.27,1e-12);EXPECT_NEAR(g.half_width(),0.15,1e-12);
+  EXPECT_FALSE(g.accepts({{0,0,0},{0.27,1.0,0},{0,2,0}}));
+  g.authorize_path({{0,0,0},{1,0,0}},0.3);EXPECT_NEAR(g.distance({0.5,0.2,0}),0.2,1e-12);
+}
 TEST(Orders, OldCompletedOrderNeverRunsAgain) {
   Journal j(":memory:");OrderBook b(j);b.cancel();auto o=sample();
   o["nodes"][1]["released"]=true;o["edges"][0]["released"]=true;

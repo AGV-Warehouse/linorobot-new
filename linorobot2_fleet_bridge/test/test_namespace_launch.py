@@ -11,6 +11,15 @@ spec = importlib.util.spec_from_file_location("fleet_launch", PACKAGE / "launch/
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+def _is_object_boxes(action):
+    # launch_ros Node subclasses ExecuteProcess, so isinstance alone matches every
+    # Nav2 node; object_boxes is the plain ExecuteProcess named object_boxes.
+    from launch.actions import ExecuteProcess
+    from launch_ros.actions import Node
+    return (isinstance(action, ExecuteProcess) and not isinstance(action, Node)
+            and "".join(getattr(s, "text", "") for s in action.name or []) == "object_boxes")
+
+
 @pytest.mark.parametrize("namespace", ["", "lab01", "lab02"])
 def test_parameter_root_applied_exactly_once(namespace):
     context = LaunchContext()
@@ -143,7 +152,7 @@ def test_bridge_can_be_supervised_without_changing_nav2_launch(tmp_path, monkeyp
              for action in actions if isinstance(action, Node)}
     assert nodes["fleet_bridge"].condition.evaluate(context) == (enabled == "true")
     from launch.actions import ExecuteProcess
-    assert any(isinstance(action, ExecuteProcess) for action in actions)  # object_boxes feeds map_nav
+    assert any(_is_object_boxes(action) for action in actions)  # object_boxes feeds map_nav
     for executable in ("planner_server", "controller_server", "velocity_smoother", "collision_monitor"):
         assert nodes[executable].condition is None
 
@@ -158,7 +167,24 @@ def test_use_object_boxes_false_rewrites_map_topic_and_skips_process(tmp_path, m
         use_object_boxes="false", sim="true")
     monkeypatch.setattr(module, "get_package_share_directory", lambda name: str(PACKAGE))
     actions = module.start(context)[0].get_sub_entities()
-    assert not any(isinstance(action, ExecuteProcess) for action in actions)
+    assert not any(_is_object_boxes(action) for action in actions)
     _, nav, _ = module.parameter_files(PACKAGE, "lab_01", str(PACKAGE / "config/bridge.yaml"), use_object_boxes=False)
     nav_data = yaml.safe_load(Path(nav.perform(context)).read_text())["lab_01"]
     assert nav_data["global_costmap"]["global_costmap"]["ros__parameters"]["static_layer"]["map_topic"] == "map"
+
+
+@pytest.mark.parametrize("namespace,prefix", [("", ""), ("lab01", "/lab01")])
+def test_costmap_layer_topics_reach_the_robot_topics(namespace, prefix):
+    # Relative layer topics resolve under the costmap node (/<ns>/global_costmap/map_nav,
+    # /<ns>/local_costmap/scan) where nothing publishes; the launch must remap them.
+    planner, controller = module.costmap_remaps(namespace)
+    assert (f"{prefix}/global_costmap/map_nav", f"{prefix}/map_nav") in planner
+    assert (f"{prefix}/global_costmap/scan", f"{prefix}/scan") in planner
+    assert controller == [(f"{prefix}/local_costmap/scan", f"{prefix}/scan")]
+
+def test_costmap_remaps_follow_the_map_topic_without_object_boxes():
+    # use_object_boxes:=false rewrites static_layer.map_topic to map; the planner
+    # must then read /<ns>/map, not a map_nav that nobody publishes.
+    planner, _ = module.costmap_remaps("lab01", "map")
+    assert ("/lab01/global_costmap/map", "/lab01/map") in planner
+    assert not any("map_nav" in src for src, _ in planner)

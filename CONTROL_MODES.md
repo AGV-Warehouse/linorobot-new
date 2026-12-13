@@ -20,7 +20,7 @@ control and operating mode by safety class.
 | `linorobot2_direct_control` | `UNSAFE_DIRECT` | WebSocket `rosbridge` `:9090` for `agvapp/direct.html` + `/agv/control_mode`; publishes directly to `/cmd_vel`, `/goal_pose`, `/initialpose` | `linorobot2_fleet_bridge` (`mode_guard` aborts if `fleet_bridge` is active) |
 | `linorobot2_mapping` | `UNSAFE_DIRECT` | `slam_toolbox` + `frontier_explorer` (`/agv/explore/enable`, `/agv/explore/status`) + `map_saver_node` (`/agv/save_map/request`, `/agv/save_map/result`) + `rosbridge` `:9090` | `linorobot2_fleet_bridge`, `amcl`, `map_server` (`mode_guard` enforces single `map->odom` owner) |
 | `linorobot2_bench_inputs` | `UNSAFE_BENCH_ONLY` | CLI `--i-confirm-wheels-up-bench-test` publishing `battery_state`, `fleet/safety_state`, `/agv/bench_inputs_active` for wheels-up bench tests only | Production floor operation (`touch COLCON_IGNORE` to exclude from builds) |
-| `linorobot2_bringup` (`camera.launch.py`) | `OPTIONAL_PERCEPTION` | D435i YOLOX-s detector publishing `/detections`, `/detected_objects` (`map` frame) | Independent; does not feed `/cmd_vel` |
+| `linorobot2_bringup` (`camera.launch.py`) | **Required for `SAFE_FLEET` motion** | D435i YOLOX-s detector publishing `/detections`, `/detected_objects` (`map` frame), planning-map boxes, and `detections/points` for the fleet collision monitor's camera stop zone | Does not publish `/cmd_vel`, but gates it: with no `detections/points` for 1 s the fleet collision monitor stops the robot (fail-safe). Boot: `agv-camera.service` |
 
 ## Independent Build Examples
 
