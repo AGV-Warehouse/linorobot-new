@@ -1443,3 +1443,21 @@ of a nose spot for the full creep length, forward out of a back spot). 48 bridge
 gtests pass. Not yet on the robot: park nose/side/back, then dispatch an order
 away -> UNPARK_STARTED, the robot backs/drives straight out, UNPARKED, then
 turns and drives normally; no contact with the wall.
+
+## 54. Leaving a spot uses its own planner (map may overlap the robot)
+
+Found before the first live unpark (2026-12-13, robot wedged at S4: lidar 5.5 cm
+to the left wall, 18 cm ahead): the map put the robot's footprint INSIDE mapped
+walls (clearance 0 front and left), so reusing plan_park for leaving would have
+blocked the order ("footprint overlaps the map") instead of backing out.
+`plan_unpark` (park.hpp / wall_park.py) treats the start pose as physically
+valid: mapped cells inside the current footprint are ignored, the exit lane is
+checked with the footprint shrunk 6 cm (map error near walls; the lidar
+collision monitor is the real guard during the 3 cm/s creep), staging still
+needs 0.40 m of real turning room in the map. It tries the direction away from
+the nearer end first, then the other; beside a single wall it may also shift
+away from it. Unit tests: Unpark.ExitsTheWayAwayFromTheWall... (nose -> reverse,
+back -> forward, side -> shift away, the S4-like 4 cm overlap -> reverse out,
+open floor -> none); wall_park --selftest. Live prediction at S4 (no motion):
+"nose" wall, REVERSE 0.40 m, no shift, staging (-0.93, -0.29) -- matches the
+lidar (nothing within 0.6 m behind).

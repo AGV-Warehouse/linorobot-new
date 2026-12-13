@@ -561,16 +561,17 @@ bool BridgeNode::maybe_unpark(const Json& next_node) {
   if(oid.empty() || unpark_order_id_==oid) return false;
   unpark_order_id_=oid;
   if(!park_enable_ || map_grid_.empty()) return false;
-  const auto here=plan_park(map_grid_,robot_.pose,park_);
+  const auto here=plan_unpark(map_grid_,robot_.pose,park_);
   if(here.mode==ParkMode::None) return false;
   if(!here.ok) {
     book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_="leaving the parking spot: "+here.reason;
     error_detail_for_=error_;book_->persist();return true;
   }
   if(charging_requested_) request_charging(false);
-  begin_creep(here.staging,-here.direction,here.creep,here.lateral,next_node.value("nodeId",std::string("")),true);
-  log_event("execution","UNPARK_STARTED",{{"mode",park_mode_name(here.mode)},
-    {"staging",{here.staging.x,here.staging.y,here.staging.yaw}},{"direction",-here.direction}});
+  begin_creep(here.staging,here.direction,here.creep,here.lateral,next_node.value("nodeId",std::string("")),true);
+  log_event("execution","UNPARK_STARTED",{{"wall",park_mode_name(here.mode)},
+    {"staging",{here.staging.x,here.staging.y,here.staging.yaw}},{"direction",here.direction},
+    {"distance",here.creep},{"lateral",here.lateral}});
   return true;
 }
 void BridgeNode::step_creep() {

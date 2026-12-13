@@ -156,4 +156,57 @@ inline ParkPlan plan_park(const Grid& g, Pose final_pose, const ParkParams& k=Pa
   plan.reason=m;return plan;
 }
 
+// Leaving a spot (unpark). Unlike parking, the START pose is where the robot
+// physically is, so mapped cells inside its footprint are map error (seen on
+// 2026-12-13: map clearance 0 front+left at S4 while the lidar measured 5.5 cm)
+// and are ignored, and the exit lane is checked with a footprint shrunk by
+// `slack` (map error near walls); the creep itself is guarded by the lidar
+// collision monitor. Finds the shortest straight (or, beside a wall, merging)
+// move, forward or reverse, to a pose with real turning room.
+inline ParkPlan plan_unpark(const Grid& g, Pose here, const ParkParams& k=ParkParams(), double slack=0.06) {
+  using namespace park_detail;
+  ParkPlan plan;
+  plan.final_pose=here;
+  if(g.empty()) {plan.reason="no map";return plan;}
+  const double look=k.detect+0.05;
+  for(int s=0;s<4;++s) plan.clearance[s]=edge_clearance(g,here,s,k,look);
+  const int nearest=static_cast<int>(std::min_element(plan.clearance,plan.clearance+4)-plan.clearance);
+  if(plan.clearance[nearest]>k.detect) return plan;           // not parked
+  plan.mode=nearest==0?ParkMode::Nose:nearest==1?ParkMode::Back:ParkMode::Side;
+  const double c=std::cos(here.yaw), s=std::sin(here.yaw);
+  ParkParams lane=k;lane.half_length-=slack;lane.half_width-=slack;
+  auto in_start=[&](double x,double y) {                       // inside the robot's own footprint now
+    const double bx=(x-here.x)*c+(y-here.y)*s, by=-(x-here.x)*s+(y-here.y)*c;
+    return std::abs(bx)<=k.half_length && std::abs(by)<=k.half_width;
+  };
+  auto lane_free=[&](Pose q) {
+    const double step=g.res*0.5;
+    for(double x=-lane.half_length;x<=lane.half_length+1e-9;x+=step)
+      for(double y=-lane.half_width;y<=lane.half_width+1e-9;y+=step) {
+        const auto m=body_to_map(q,x,y);
+        if(!in_start(m.x,m.y) && g.blocked(m.x,m.y)) return false;
+      }
+    return true;
+  };
+  // Away from the nearer end first; beside a wall also shift away from it.
+  const int first=plan.clearance[0]<plan.clearance[1]?-1:1;
+  std::vector<double> lats{0.0};
+  const bool wall_left=plan.clearance[2]<=k.detect, wall_right=plan.clearance[3]<=k.detect;
+  if(wall_left!=wall_right)
+    for(double o=k.side_offset_step;o<=k.side_offset_max+1e-9;o+=k.side_offset_step) lats.push_back(wall_left?-o:o);
+  for(int dir:{first,-first})
+    for(double lat:lats)
+      for(double d=0.10;d<=k.stage_max+1e-9;d+=k.stage_step) {
+        Pose st{here.x+dir*d*c-lat*s,here.y+dir*d*s+lat*c,here.yaw};
+        if(!disc_free(g,st.x,st.y,k.turn_radius)) continue;
+        bool ok=true;
+        for(double t=0.05;t<=1.0+1e-9 && ok;t+=0.05)
+          ok=lane_free({here.x+(st.x-here.x)*t,here.y+(st.y-here.y)*t,here.yaw});
+        if(!ok) continue;
+        plan.staging=st;plan.direction=dir;plan.creep=d;plan.lateral=lat;plan.ok=true;return plan;
+      }
+  plan.reason="no straight way out to a spot with turning room within 0.90 m";
+  return plan;
+}
+
 }  // namespace fleet

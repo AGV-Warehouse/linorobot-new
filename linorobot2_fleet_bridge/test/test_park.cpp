@@ -89,3 +89,23 @@ TEST(Park, LeavingASpotReversesTheWayIn) {
   auto open_floor=plan_park(room(),{2,2,1.0});
   EXPECT_EQ(open_floor.mode,ParkMode::None);                    // not parked: no unpark
 }
+
+TEST(Unpark, ExitsTheWayAwayFromTheWallEvenIfTheMapOverlapsTheRobot) {
+  // Nose-parked: reverse out to turning room.
+  auto nose=plan_unpark(room(),{3.625,2,0});
+  ASSERT_TRUE(nose.ok)<<nose.reason;EXPECT_EQ(nose.direction,-1);EXPECT_LT(nose.staging.x,3.625);
+  // Back-parked: forward out.
+  auto back=plan_unpark(room(),{0.425,2,0});
+  ASSERT_TRUE(back.ok)<<back.reason;EXPECT_EQ(back.direction,1);
+  // Side-parked (wall left): moves AND shifts away from the wall (-y).
+  auto side=plan_unpark(room(),{2,3.625,0});
+  ASSERT_TRUE(side.ok)<<side.reason;EXPECT_LT(side.staging.y,3.625);EXPECT_GE(3.95-side.staging.y,0.40);
+  // Map overlaps the robot by 4 cm in front and on the left (the S4 case):
+  // parking would refuse, leaving still finds a way out (reverse, away from both).
+  auto here=Pose{3.665,3.665,0};
+  EXPECT_FALSE(plan_park(room(),here).ok);
+  auto out=plan_unpark(room(),here);
+  ASSERT_TRUE(out.ok)<<out.reason;EXPECT_EQ(out.direction,-1);EXPECT_LT(out.staging.y,3.665);
+  // Open floor: not parked.
+  EXPECT_EQ(plan_unpark(room(),{2,2,0}).mode,ParkMode::None);
+}

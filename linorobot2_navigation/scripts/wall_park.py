@@ -161,6 +161,68 @@ def plan_park(g, final):
     return plan
 
 
+def plan_unpark(g, here, slack=0.06):
+    """Way out of a parking spot (mirrors plan_unpark in park.hpp): the robot
+    is physically at `here`, so mapped cells inside its footprint are map error
+    and ignored, and the exit lane uses a footprint shrunk by `slack`. Returns
+    a plan dict like plan_park; 'direction' is the direction to MOVE."""
+    plan = {'mode': 'none', 'ok': False, 'reason': '', 'final': tuple(here)}
+    if g is None:
+        plan['reason'] = 'no map'
+        return plan
+    clr = [edge_clearance(g, here, s_, DETECT + 0.05) for s_ in range(4)]
+    plan['clearance'] = dict(zip(('front', 'back', 'left', 'right'), clr))
+    nearest = min(range(4), key=lambda i: clr[i])
+    if clr[nearest] > DETECT:
+        return plan
+    plan['mode'] = 'nose' if nearest == 0 else 'back' if nearest == 1 else 'side'
+    x, y, yaw = here
+    c, s = math.cos(yaw), math.sin(yaw)
+    hl, hw = HALF_LENGTH - slack, HALF_WIDTH - slack
+
+    def in_start(mx, my):
+        bx, by = (mx - x) * c + (my - y) * s, -(mx - x) * s + (my - y) * c
+        return abs(bx) <= HALF_LENGTH and abs(by) <= HALF_WIDTH
+
+    def lane_free(q):
+        step = g.res * 0.5
+        bx = -hl
+        while bx <= hl + 1e-9:
+            by = -hw
+            while by <= hw + 1e-9:
+                mx, my = _body(q, bx, by)
+                if not in_start(mx, my) and g.blocked(mx, my):
+                    return False
+                by += step
+            bx += step
+        return True
+
+    first = -1 if clr[0] < clr[1] else 1
+    wall_left, wall_right = clr[2] <= DETECT, clr[3] <= DETECT
+    lats = [0.0]
+    if wall_left != wall_right:
+        o = SIDE_OFFSET_STEP
+        while o <= SIDE_OFFSET_MAX + 1e-9:
+            lats.append(-o if wall_left else o)
+            o += SIDE_OFFSET_STEP
+    for direction in (first, -first):
+        for lat in lats:
+            d = 0.10
+            while d <= STAGE_MAX + 1e-9:
+                sx, sy = x + direction * d * c - lat * s, y + direction * d * s + lat * c
+                if disc_free(g, sx, sy, TURN_RADIUS):
+                    ok, t = True, 0.05
+                    while t <= 1.0 + 1e-9 and ok:
+                        ok = lane_free((x + (sx - x) * t, y + (sy - y) * t, yaw))
+                        t += 0.05
+                    if ok:
+                        plan.update(ok=True, staging=(sx, sy, yaw), direction=direction, creep=d, lateral=lat)
+                        return plan
+                d += STAGE_STEP
+    plan['reason'] = 'no straight way out to a spot with turning room within 0.90 m'
+    return plan
+
+
 def creep_command(plan, robot, goal=None, direction=None):
     """(v, w, remaining): pure pursuit on the line through `goal` (default the
     parking spot) along its heading, driving in `direction` (default the
@@ -212,12 +274,19 @@ def selftest():
     pb = plan_park(g, (0.375, 2, 0))
     v, w, _ = creep_command(pb, (pb['final'][0] + 0.3, 2.0, 0.0))
     assert v < 0                                         # back: reverse
-    # leaving: plan at the parked pose, creep to its staging pose the other way
-    here = plan_park(g, (3.625, 2, 0))                   # nose-parked
-    v, w, rem = creep_command(here, (3.625, 2.0, 0.0), goal=here['staging'], direction=-here['direction'])
-    assert v < 0 and abs(rem - here['creep']) < 1e-6     # reverse out, the full creep length
-    here = plan_park(g, (0.425, 2, 0))                   # back-parked
-    assert creep_command(here, (0.425, 2.0, 0.0), goal=here['staging'], direction=-here['direction'])[0] > 0
+    # leaving (plan_unpark): nose-parked -> reverse out; back-parked -> forward
+    here = plan_unpark(g, (3.625, 2, 0))
+    assert here['ok'] and here['direction'] == -1, here
+    v, w, rem = creep_command(here, (3.625, 2.0, 0.0), goal=here['staging'], direction=here['direction'])
+    assert v < 0 and abs(rem - here['creep']) < 1e-6
+    here = plan_unpark(g, (0.425, 2, 0))
+    assert here['ok'] and here['direction'] == 1, here
+    here = plan_unpark(g, (2, 3.625, 0))                 # side, wall left: shift away
+    assert here['ok'] and here['staging'][1] < 3.625 and 3.95 - here['staging'][1] >= 0.40, here
+    assert not plan_park(g, (3.665, 3.665, 0))['ok']      # map overlaps the robot (S4 case)...
+    here = plan_unpark(g, (3.665, 3.665, 0))             # ...leaving still works
+    assert here['ok'] and here['direction'] == -1 and here['staging'][1] < 3.665, here
+    assert plan_unpark(g, (2, 2, 0))['mode'] == 'none'
     print('wall_park selftest: PASS')
 
 
@@ -277,7 +346,7 @@ def main():
         def start_leave(self, then=None):
             """Leave the wall the robot is parked at; returns False if not parked."""
             r = self.robot()
-            here = plan_park(self.grid, r) if r is not None else {'mode': 'none'}
+            here = plan_unpark(self.grid, r) if r is not None else {'mode': 'none'}
             if here['mode'] == 'none':
                 if then is None:
                     self.report(state='idle', result='not_parked', detail='not within 0.15 m of a wall: nothing to leave')
@@ -286,7 +355,7 @@ def main():
                 self.report(state='idle', result='failed', detail='leaving the parking spot: ' + here['reason'])
                 return True
             self.plan, self.pending_goal = here, then
-            self.leave_goal, self.leave_dir = here['staging'], -here['direction']
+            self.leave_goal, self.leave_dir = here['staging'], here['direction']
             self.state = 'leaving'
             self.deadline = self.get_clock().now().nanoseconds * 1e-9 + \
                 (here['creep'] + abs(here['lateral'])) / CREEP_SPEED * 2 + 15
