@@ -1418,3 +1418,28 @@ Not yet done (needs a clear floor and the robot moving), in order:
 4. Fleet: an order ending on such a point -> PARK_PLANNED ... PARK_ARRIVED.
 5. Put a box in the creep lane -> the creep stops (collision monitor) and the
    order fails with "parking creep did not reach the spot in time".
+
+## 53. Leaving a parking spot (unpark), by parked orientation
+
+Why: parked 5 cm from a wall (e.g. at a charger) the robot cannot turn, but the
+next order's controller (RotationShim) turns in place first -- the corners
+would hit the wall.
+
+What changed: before the first motion of an order, the bridge checks (once per
+order) whether the robot's current footprint is within `park_detect_m` of a
+wall (`plan_park` at the robot's pose). If so it first creeps, through the same
+cmd_vel gate, to that spot's staging pose the opposite way it came in: nose-
+parked -> reverse out, back-parked -> forward out, side-parked -> reverse out
+along the merge. Charging is released before moving (as for any edge). Then the
+next leg follows the Nav2 plan from there (corridor around the plan), since the
+staging pose is off the edge line. Events UNPARK_STARTED / UNPARKED; failures
+NAVIGATION_FAILED "leaving the parking spot: ...". Applies to edges and to a
+rejoin approach. Normal stack: `wall_park.py` leaves on `/park_leave` (map page
+"leave parking spot") and before running a new `/park_goal` while parked.
+
+Checks: `test_park` LeavingASpotReversesTheWayIn (directions and staging side
+for nose/back/side; open floor -> no unpark); wall_park --selftest (reverse out
+of a nose spot for the full creep length, forward out of a back spot). 48 bridge
+gtests pass. Not yet on the robot: park nose/side/back, then dispatch an order
+away -> UNPARK_STARTED, the robot backs/drives straight out, UNPARKED, then
+turns and drives normally; no contact with the wall.

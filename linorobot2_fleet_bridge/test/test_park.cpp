@@ -74,3 +74,18 @@ TEST(Park, HeadingIsRespected) {
   ASSERT_EQ(p.mode,ParkMode::Nose);ASSERT_TRUE(p.ok)<<p.reason;
   EXPECT_GT(p.staging.y,p.final_pose.y);EXPECT_NEAR(p.staging.x,2,1e-9);
 }
+
+TEST(Park, LeavingASpotReversesTheWayIn) {
+  // The bridge's unpark creeps to plan_park(here).staging in -direction.
+  auto nose=plan_park(room(),{3.625,2,0});
+  ASSERT_TRUE(nose.ok);EXPECT_EQ(-nose.direction,-1);          // nose-parked: reverse out
+  EXPECT_LT(nose.staging.x,3.625);                              // ...to a pose behind it
+  auto back=plan_park(room(),{0.425,2,0});                      // back-parked (10 cm gap)
+  ASSERT_TRUE(back.ok);EXPECT_EQ(-back.direction,1);            // back-parked: drive forward out
+  EXPECT_GT(back.staging.x,0.425);
+  auto side=plan_park(room(),{2,3.625,0});
+  ASSERT_TRUE(side.ok);EXPECT_EQ(-side.direction,-1);           // side-parked: reverse out...
+  EXPECT_LT(side.staging.y,3.625);                              // ...merging away from the wall
+  auto open_floor=plan_park(room(),{2,2,1.0});
+  EXPECT_EQ(open_floor.mode,ParkMode::None);                    // not parked: no unpark
+}

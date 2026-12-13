@@ -12,6 +12,11 @@
 #
 #   /park_goal    geometry_msgs/PoseStamped  in   where the robot should end up (map)
 #   /park_cancel  std_msgs/Empty             in   stop and abandon
+#   /park_leave   std_msgs/Empty             in   leave the wall the robot is parked
+#                                                 at, the way it came in (nose ->
+#                                                 reverse out, back -> forward out,
+#                                                 side -> reverse out of the merge);
+#                                                 a new /park_goal does this first too
 #   /park_status  std_msgs/String            out  JSON progress / result (latched)
 #   /map          nav_msgs/OccupancyGrid     in   (latched)
 #   cmd_vel_nav   geometry_msgs/Twist        out  only during the creep
@@ -156,13 +161,15 @@ def plan_park(g, final):
     return plan
 
 
-def creep_command(plan, robot):
-    """(v, w, remaining) for the creep: pure pursuit on the parking line."""
-    fx, fy, fyaw = plan['final']
+def creep_command(plan, robot, goal=None, direction=None):
+    """(v, w, remaining): pure pursuit on the line through `goal` (default the
+    parking spot) along its heading, driving in `direction` (default the
+    plan's). Leaving a spot = goal staging, direction reversed."""
+    fx, fy, fyaw = goal if goal is not None else plan['final']
     c, s = math.cos(fyaw), math.sin(fyaw)
     dx, dy = robot[0] - fx, robot[1] - fy
     along, lateral = dx * c + dy * s, -dx * s + dy * c
-    direction = plan['direction']
+    direction = plan['direction'] if direction is None else direction
     remaining = -direction * along
     if remaining <= 0.01:
         return 0.0, 0.0, remaining
@@ -205,6 +212,12 @@ def selftest():
     pb = plan_park(g, (0.375, 2, 0))
     v, w, _ = creep_command(pb, (pb['final'][0] + 0.3, 2.0, 0.0))
     assert v < 0                                         # back: reverse
+    # leaving: plan at the parked pose, creep to its staging pose the other way
+    here = plan_park(g, (3.625, 2, 0))                   # nose-parked
+    v, w, rem = creep_command(here, (3.625, 2.0, 0.0), goal=here['staging'], direction=-here['direction'])
+    assert v < 0 and abs(rem - here['creep']) < 1e-6     # reverse out, the full creep length
+    here = plan_park(g, (0.425, 2, 0))                   # back-parked
+    assert creep_command(here, (0.425, 2.0, 0.0), goal=here['staging'], direction=-here['direction'])[0] > 0
     print('wall_park selftest: PASS')
 
 
@@ -227,7 +240,9 @@ def main():
             super().__init__('wall_park')
             self.grid = None
             self.plan = None
-            self.state = 'idle'   # idle | staging | creeping | settling
+            self.state = 'idle'   # idle | leaving | staging | creeping | settling
+            self.pending_goal = None     # park goal to run after leaving a spot
+            self.leave_goal = None
             self.deadline = None
             self.nav_handle = None
             self.buf = tf2_ros.Buffer()
@@ -238,6 +253,7 @@ def main():
             self.create_subscription(OccupancyGrid, 'map', self.on_map, latched)
             self.create_subscription(PoseStamped, 'park_goal', self.on_goal, 10)
             self.create_subscription(Empty, 'park_cancel', lambda _m: self.abort('cancelled'), 10)
+            self.create_subscription(Empty, 'park_leave', lambda _m: self.start_leave(), 10)
             self.create_timer(0.1, self.tick)
 
         def report(self, **kw):
@@ -258,9 +274,31 @@ def main():
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             return t.translation.x, t.translation.y, yaw
 
+        def start_leave(self, then=None):
+            """Leave the wall the robot is parked at; returns False if not parked."""
+            r = self.robot()
+            here = plan_park(self.grid, r) if r is not None else {'mode': 'none'}
+            if here['mode'] == 'none':
+                if then is None:
+                    self.report(state='idle', result='not_parked', detail='not within 0.15 m of a wall: nothing to leave')
+                return False
+            if not here['ok']:
+                self.report(state='idle', result='failed', detail='leaving the parking spot: ' + here['reason'])
+                return True
+            self.plan, self.pending_goal = here, then
+            self.leave_goal, self.leave_dir = here['staging'], -here['direction']
+            self.state = 'leaving'
+            self.deadline = self.get_clock().now().nanoseconds * 1e-9 + \
+                (here['creep'] + abs(here['lateral'])) / CREEP_SPEED * 2 + 15
+            self.report(mode=here['mode'], detail='leaving the parking spot', staging=here['staging'],
+                        direction=self.leave_dir)
+            return True
+
         def on_goal(self, msg):
             if self.state != 'idle':
                 self.abort('replaced by a new goal')
+            if self.start_leave(then=msg):   # parked at a wall: get out first
+                return
             q = msg.pose.orientation
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             plan = plan_park(self.grid, (msg.pose.position.x, msg.pose.position.y, yaw))
@@ -309,11 +347,28 @@ def main():
             self.report(detail='staged, creeping in')
 
         def tick(self):
-            if self.state not in ('creeping', 'settling'):
+            if self.state not in ('leaving', 'creeping', 'settling'):
                 return
             r = self.robot()
             if r is None:
                 self.abort('lost the map pose')
+                return
+            if self.state == 'leaving':
+                v, w, _ = creep_command(self.plan, r, goal=self.leave_goal, direction=self.leave_dir)
+                if v == 0.0:
+                    self.cmd.publish(Twist())
+                    self.state = 'idle'
+                    self.report(result='left_spot', detail='at the staging pose; free to turn')
+                    if self.pending_goal is not None:
+                        goal, self.pending_goal = self.pending_goal, None
+                        self.on_goal(goal)
+                    return
+                if self.get_clock().now().nanoseconds * 1e-9 > self.deadline:
+                    self.abort('leaving the parking spot did not finish in time (blocked?)')
+                    return
+                t = Twist()
+                t.linear.x, t.angular.z = v, w
+                self.cmd.publish(t)
                 return
             v, w, rem = creep_command(self.plan, r)
             if self.state == 'settling' or v == 0.0:
@@ -338,9 +393,10 @@ def main():
         def abort(self, why):
             if self.nav_handle is not None and self.state == 'staging':
                 self.nav_handle.cancel_goal_async()
-            if self.state in ('creeping', 'settling'):
+            if self.state in ('leaving', 'creeping', 'settling'):
                 self.cmd.publish(Twist())
             self.state = 'idle'
+            self.pending_goal = None
             self.report(result='failed', detail=why)
 
     rclpy.init()

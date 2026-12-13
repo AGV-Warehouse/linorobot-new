@@ -91,6 +91,16 @@ private:
   bool creep_active_=false, creep_arrived_=false;
   ParkPlan creep_plan_;
   std::string creep_node_;
+  // Current creep: drive along the line through creep_goal_ (its heading) in
+  // creep_dir_ until on it. Parking: goal = spot. Leaving a spot (unpark): goal
+  // = that spot's staging pose, direction reversed, then normal navigation.
+  Pose creep_goal_{};
+  int creep_dir_=1;
+  bool creep_leaving_=false;
+  std::string unpark_order_id_;   // order for which "am I parked?" was checked
+  bool unparked_ready_=false;     // left a spot: next leg starts off the edge line
+  bool maybe_unpark(const Json& next_node);
+  void begin_creep(Pose goal,int direction,double distance,double lateral,const std::string& node,bool leaving);
   RobotState::Clock::time_point creep_deadline_{};
   bool motion_busy() const {return nav_->busy() || creep_active_;}
   void publish_gated(const geometry_msgs::msg::Twist& request);

@@ -48,7 +48,7 @@ try:  # camera objects are optional; the viewer works without vision_msgs
 except ImportError:
     Detection3DArray = None
 from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 
 PORT = 8000
 UPSCALE = 4          # pixels per map cell, makes the image easier to see
@@ -121,6 +121,7 @@ class MapRenderer(Node):
             PoseWithCovarianceStamped, '/initialpose', 10)
         # "park here": wall_park.py (navigation stack) parks next to a wall.
         self._park_pub = self.create_publisher(PoseStamped, '/park_goal', 10)
+        self._leave_pub = self.create_publisher(Empty, '/park_leave', 10)
         self._park_status = None
         self.create_subscription(String, '/park_status', self._on_park_status, map_qos)
         self.get_logger().info(f'Map viewer up. Browse to http://<jetson-ip>:{PORT}')
@@ -338,7 +339,8 @@ camera objects in <span style="color:#f80">orange</span></h3>
 <div id="bar">hover over the map for coordinates</div>
 <div id="wrap"><img id="m" src="/map.png"><canvas id="ov"></canvas></div>
 <div><button id="posebtn">&#128205; set robot pose</button>
-<button id="parkbtn">&#127359; park here (next to a wall)</button></div>
+<button id="parkbtn">&#127359; park here (next to a wall)</button>
+<button id="leavebtn">&#8617; leave parking spot</button></div>
 <div id="parkstat" style="font-family:monospace;font-size:13px;color:#fc6;min-height:1.2em"></div>
 <pre id="goal"></pre>
 <h3>Camera &mdash; what the object detector sees</h3>
@@ -475,6 +477,11 @@ camera objects in <span style="color:#f80">orange</span></h3>
    bar.textContent = parkMode ? 'click where the robot should be PARKED (its centre)' : 'park mode off';
  });
 
+ document.getElementById('leavebtn').addEventListener('click', async ()=>{
+   try{ await fetch('/park_leave'); bar.textContent = 'leave requested: the robot backs/drives out the way it came in'; }
+   catch(err){ bar.textContent = 'failed to send leave'; }
+ });
+
  img.addEventListener('click', async e=>{
    const c = mapCoords(e);
    if(!c) return;
@@ -560,6 +567,9 @@ def make_handler(node):
                     self._send(jpg, 'image/jpeg')
             elif self.path.startswith('/meta.json'):
                 self._send(node.meta_json(), 'application/json')
+            elif self.path.startswith('/park_leave'):
+                node._leave_pub.publish(Empty())
+                self._send(b'ok', 'text/plain')
             elif self.path.startswith('/park?'):
                 from urllib.parse import urlparse, parse_qs
                 q = parse_qs(urlparse(self.path).query)
