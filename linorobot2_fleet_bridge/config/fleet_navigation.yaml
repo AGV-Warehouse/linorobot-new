@@ -343,16 +343,27 @@ collision_monitor:
       enabled: true
       sources_names: [camera]
       holonomic: false
-      velocity_polygons: [turning, forward, reversing]
+      velocity_polygons: [turning, creeping, forward, reversing]
       turning:
         points: "[[0.420, 0.000], [0.388, 0.161], [0.297, 0.297], [0.161, 0.388], [0.000, 0.420], [-0.161, 0.388], [-0.297, 0.297], [-0.388, 0.161], [-0.420, 0.000], [-0.388, -0.161], [-0.297, -0.297], [-0.161, -0.388], [-0.000, -0.420], [0.161, -0.388], [0.297, -0.297], [0.388, -0.161]]"
         linear_min: -0.005
         linear_max: 0.005
         theta_min: -2.0
         theta_max: 2.0
+      # creeping (0.005-0.035 m/s, the bridge's parking creep runs at 0.03):
+      # only the first 3.5 cm ahead of the front edge, so the robot can park
+      # 5 cm from a wall; the lidar FootprintApproach still stops it ~1.5 cm
+      # before contact at this speed. Normal driving (0.05) only passes through
+      # this band while accelerating from rest.
+      creeping:
+        points: "[[0.31, 0.30], [0.31, -0.30], [0.275, -0.30], [0.275, 0.30]]"
+        linear_min: 0.005
+        linear_max: 0.035
+        theta_min: -2.0
+        theta_max: 2.0
       forward:
         points: "[[0.625, 0.30], [0.625, -0.30], [0.275, -0.30], [0.275, 0.30]]"
-        linear_min: 0.005
+        linear_min: 0.035
         linear_max: 1.0
         theta_min: -2.0
         theta_max: 2.0

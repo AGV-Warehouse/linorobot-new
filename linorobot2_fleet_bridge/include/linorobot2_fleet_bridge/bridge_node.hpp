@@ -4,6 +4,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -19,6 +20,7 @@
 #include "linorobot2_fleet_bridge/node_actions.hpp"
 #include "linorobot2_fleet_bridge/mqtt_transport.hpp"
 #include "linorobot2_fleet_bridge/runtime_policy.hpp"
+#include "linorobot2_fleet_bridge/park.hpp"
 namespace fleet {
 class BridgeNode: public rclcpp::Node {
 public:
@@ -39,6 +41,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr localization_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr velocity_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr output_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_pose_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reconcile_;
@@ -77,6 +80,22 @@ private:
   // finished cancelOrder restores this instead of leaving paused=true forever
   // (2026-12-11: robot sat paused, no error, after a cancel + new order).
   bool explicit_pause_=false;
+  // Parking next to a wall (park.hpp): the order's final node, when its
+  // footprint is within park_.detect of a mapped wall, is reached by driving
+  // to a staging pose and then creeping in. The creep is driven here, through
+  // the same cmd_vel gate as Nav2 (publish_gated).
+  Grid map_grid_;
+  ParkParams park_;
+  bool park_enable_=true;
+  double park_creep_speed_=0.03;
+  bool creep_active_=false, creep_arrived_=false;
+  ParkPlan creep_plan_;
+  std::string creep_node_;
+  RobotState::Clock::time_point creep_deadline_{};
+  bool motion_busy() const {return nav_->busy() || creep_active_;}
+  void publish_gated(const geometry_msgs::msg::Twist& request);
+  void step_creep();
+  bool start_park(const Json& node,Pose start,Pose target);
   double max_age_=2, tolerance_=0.12, max_speed_=0.05, max_turn_=0.25;
   double max_acceleration_=0.05, max_deceleration_=0.1;
   double initial_pose_covariance_xy_=0.25, initial_pose_covariance_yaw_=0.0685;

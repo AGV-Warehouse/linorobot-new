@@ -20,6 +20,15 @@ linorobot2_fleet_bridge:
     # rejoin_radius_m: arrival_tolerance_m disables it (old behaviour).
     rejoin_radius_m: 0.6
     rejoin_corridor_half_width_m: 0.3
+    # Parking next to a wall: an order's FINAL node whose footprint is within
+    # park_detect_m of a mapped wall is reached via a staging pose + slow creep
+    # (nose / side / back decided from the map). Gaps are the minimum kept
+    # between robot body and wall; back is larger (rear lidar view masked).
+    park_enable: true
+    park_detect_m: 0.15
+    park_min_gap_m: 0.05
+    park_min_gap_back_m: 0.10
+    park_creep_speed: 0.03
     # Initial-pose covariance sent to AMCL in initPosition (x/y share one variance).
     initial_pose_covariance_xy: 0.25
     initial_pose_covariance_yaw: 0.0685

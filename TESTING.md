@@ -1356,3 +1356,65 @@ Pass criteria:
 - On the robot, fleet mode with `agv-camera.service` running: the bridge goes
   ONLINE and an order drives (camera cloud present). Stop the camera: the
   robot stops within ~1 s.
+
+## 52. Park next to a wall: nose, side, back (fleet orders + map page)
+
+Why: a square 0.55 m robot parked 5 cm from a wall has its centre 0.325 m from
+it, but its corners sweep 0.389 m when it turns -- so it can never turn at the
+spot, the controller (RotationShim + RPP, no reversing) always tries to, and the
+camera stop zone (0.35 m ahead) stopped any nose-in approach 30 cm short.
+
+What changed:
+- Geometry (`linorobot2_fleet_bridge/include/.../park.hpp`, ported 1:1 to
+  `linorobot2_navigation/scripts/wall_park.py`): a destination whose footprint is
+  within `park_detect_m` (0.15) of a wall in the STATIC map is a parking spot. The
+  nearest footprint side decides the mode (front -> nose, back -> back, left/right
+  -> side). Minimum gaps: 5 cm nose/side, 10 cm back (rear lidar view masked by
+  the battery box); a nose/back spot placed closer is pulled out, a side spot is
+  refused with a reason. A staging pose at the final heading is searched 0.45-0.90
+  m back along the approach with 0.40 m turning room and a footprint-clear lane;
+  for side parking it is also shifted 5-30 cm away from the wall (the lane beside
+  a wall has no turning room anywhere) and the creep merges in (pure pursuit,
+  0.3 m lookahead: corner reaches 0.346 m sideways with the wall 0.425 m away).
+- Fleet (bridge): when an order's FINAL node is a parking spot, the last edge
+  drives (Nav2, plan corridor) to the staging pose, then the bridge creeps at
+  `park_creep_speed` (0.03 m/s) through the same cmd_vel gate as Nav2
+  (`publish_gated`: commissioned, connected, not paused/blocked, sensors fresh,
+  inside the authorized corridor), stops within 1 cm of the spot, waits until
+  stationary, marks the node reached. Events PARK_PLANNED / PARK_STAGED /
+  PARK_ARRIVED (with clearances); failures are NAVIGATION_FAILED with the reason.
+  Pause halts the creep (stopPause resumes it), cancel ends it, sensor loss /
+  timeout fault as on an edge. Server side: put the parking point where the
+  robot's CENTRE should end (0.325 m from the wall for 5 cm) with theta = final
+  heading; no flag is needed.
+- Fleet collision monitor: CameraStop gains a `creeping` band (0.005-0.035 m/s)
+  that only guards 3.5 cm ahead of the front edge; `forward` starts at 0.035.
+  Lidar FootprintApproach unchanged (stops ~1.5 cm before contact at 0.03 m/s).
+- Normal stack: `wall_park.py` (started by navigation.launch.py) takes
+  `/park_goal` (PoseStamped), sends navigate_to_pose to the staging pose, creeps
+  on `cmd_vel_nav` (velocity smoother + lidar collision monitor still apply),
+  reports on `/park_status` (latched JSON). Map page: "park here (next to a
+  wall)" -- click where the robot's centre should be, then the facing direction;
+  the status line shows the result.
+
+Checks (no motion):
+```bash
+python3 linorobot2_navigation/scripts/wall_park.py --selftest      # PASS
+cmake -S linorobot2_fleet_bridge -B /tmp/fc -DFLEET_CORE_ONLY=ON && cmake --build /tmp/fc && /tmp/fc/test_park
+```
+`test_park` (8): open spot is not parking; nose/side(both walls)/back plans;
+too-close nose pulled out to 5 cm; too-close side refused; dead-end with no
+turning room refused; heading respected. All bridge gtests (47) + launch tests
+(12) pass. Isolated collision monitor (ROS_DOMAIN_ID=78, new config): creep 0.03
+with a wall 5 cm ahead -> passes; 2 cm ahead -> stop; normal 0.05 with a wall 5 cm
+ahead -> stop; creep with a wall 5 cm beside -> passes.
+
+Not yet done (needs a clear floor and the robot moving), in order:
+1. Nose: map-page park spot 0.325 m from a straight wall facing it -> staging,
+   creep, `parked`, front gap 4-6 cm (tape). Repeat 3x.
+2. Side: spot 0.325 m from a wall, facing along it -> staging shifted out, merge,
+   side gap 4-6 cm, no contact during the merge.
+3. Back: spot facing away from a wall -> rear gap ~10 cm (pulled out if closer).
+4. Fleet: an order ending on such a point -> PARK_PLANNED ... PARK_ARRIVED.
+5. Put a box in the creep lane -> the creep stops (collision monitor) and the
+   order fails with "parking creep did not reach the spot in time".

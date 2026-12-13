@@ -43,6 +43,14 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   const auto width=declare_parameter("centre_corridor_half_width",0.15);
   rejoin_radius_=declare_parameter("rejoin_radius_m",0.6);
   rejoin_corridor_=declare_parameter("rejoin_corridor_half_width_m",0.3);
+  park_enable_=declare_parameter("park_enable",true);
+  park_.detect=declare_parameter("park_detect_m",0.15);
+  park_.min_gap=declare_parameter("park_min_gap_m",0.05);
+  park_.min_gap_back=declare_parameter("park_min_gap_back_m",0.10);
+  park_creep_speed_=declare_parameter("park_creep_speed",0.03);
+  if(!std::isfinite(park_.detect+park_.min_gap+park_.min_gap_back+park_creep_speed_) || park_.min_gap<0.02 ||
+     park_.min_gap_back<0.02 || park_.detect<park_.min_gap || park_creep_speed_<=0 || park_creep_speed_>0.05)
+    throw std::invalid_argument("Invalid parking parameters");
   if(!std::isfinite(max_age_+tolerance_+width+max_speed_+max_turn_+navigation_timeout_+max_acceleration_+max_deceleration_+
                     initial_pose_covariance_xy_+initial_pose_covariance_yaw_) ||
      max_age_<=0 || tolerance_<=0 || width<=tolerance_ || max_speed_<=0 || max_turn_<=0 || navigation_timeout_<=0 ||
@@ -91,23 +99,19 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
     } catch(const std::exception&) {robot_.safety_ok=false;robot_.e_stop.clear();}
   });
   velocity_sub_=create_subscription<geometry_msgs::msg::Twist>("fleet/cmd_vel_requested",10,[this](geometry_msgs::msg::Twist::ConstSharedPtr msg){
-    geometry_msgs::msg::Twist out;
-    const bool permit=commissioned_ && connected_ && transport_->connected() && localize_action_.is_null() &&
-      !book_->paused && !book_->blocked && nav_->executing() && robot_.ready(max_age_);
-    Pose projected=robot_.pose;
-    const double braking=std::abs(msg->linear.x)*0.5 + msg->linear.x*msg->linear.x/0.2;
-    projected.x+=std::copysign(braking,msg->linear.x)*std::cos(projected.yaw);
-    projected.y+=std::copysign(braking,msg->linear.x)*std::sin(projected.yaw);
-    if(permit && std::isfinite(msg->linear.x) && std::isfinite(msg->angular.z) && guard_->contains(projected)) {
-      out.linear.x=std::clamp(msg->linear.x,-edge_speed_,edge_speed_);
-      out.angular.z=std::clamp(msg->angular.z,-edge_turn_,edge_turn_);
-    }
-    output_->publish(out);
+    if(!creep_active_) publish_gated(*msg);  // while parking, the creep drives (Nav2 idle)
   });
+  map_sub_=create_subscription<nav_msgs::msg::OccupancyGrid>("map",
+    rclcpp::QoS(1).transient_local().reliable(),[this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr m){
+      Grid g;g.width=m->info.width;g.height=m->info.height;g.res=m->info.resolution;
+      g.ox=m->info.origin.position.x;g.oy=m->info.origin.position.y;g.data.assign(m->data.begin(),m->data.end());
+      map_grid_=std::move(g);
+    });
   reconcile_=create_service<std_srvs::srv::Trigger>("fleet/reconcile",[this](std::shared_ptr<std_srvs::srv::Trigger::Request>,std::shared_ptr<std_srvs::srv::Trigger::Response> response){
     response->success=commissioned_ && connected_ && transport_->connected() && localize_action_.is_null() &&
-      robot_.ready(max_age_) && robot_.stopped() && !nav_->busy();
+      robot_.ready(max_age_) && robot_.stopped() && !motion_busy();
     if(response->success) {
+      creep_active_=creep_arrived_=false;
       const auto pending=book_->actions;
       fail_node_actions("Locally reconciled");
       for(const auto& a:pending) if(a.at("actionStatus")=="RUNNING") action_state(a.at("actionId"),a.at("actionType"),"FAILED","Locally reconciled");
@@ -179,6 +183,7 @@ std::string BridgeNode::not_ready_reason() const {
 }
 void BridgeNode::stop_fault(const std::string& code,const std::string& detail) {
   output_->publish(geometry_msgs::msg::Twist());if(nav_->busy()) nav_->cancel();
+  creep_active_=creep_arrived_=false;
   const bool changed=!book_->blocked || error_.empty();
   book_->blocked=true;book_->paused=true;
   // Preserve the first fault until reconciliation; avoid cascaded fault log storms.
@@ -296,7 +301,7 @@ void BridgeNode::receive_actions(const Json& message) {
       protocol_->publish(facts,0);action_state(id,type,"FINISHED");
     }
     else if(type=="startPause" || type=="cancelOrder") {
-      if(type=="cancelOrder") fail_node_actions("Order cancelled");
+      if(type=="cancelOrder") {fail_node_actions("Order cancelled");creep_active_=creep_arrived_=false;}
       else explicit_pause_=true;
       book_->paused=true;nav_->cancel();book_->persist();
       // tick waits for real odometry to confirm stationary before FINISHED.
@@ -365,7 +370,7 @@ void BridgeNode::tick() {
   const bool ready=commissioned_ && connected_ && robot_.ready(max_age_) && localize_action_.is_null();
   if(!ready || book_->paused || book_->blocked) {
     // Say WHICH input went stale/unsafe (e.g. odom TF frozen when the base link drops).
-    if(nav_->busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST",not_ready_reason());else nav_->cancel();}
+    if(motion_busy()) {if(!ready) stop_fault("SENSOR_OR_SAFETY_LOST",not_ready_reason());else if(nav_->busy()) nav_->cancel();}
     output_->publish(geometry_msgs::msg::Twist());
   }
   if(!localize_action_.is_null()) {
@@ -390,7 +395,7 @@ void BridgeNode::tick() {
     } else if(RobotState::Clock::now()>localization_deadline_) {action_state(id,"initPosition","FAILED","Localization confirmation timed out");localize_action_=nullptr;
       nomotion_update_->prune_pending_requests();nomotion_pending_=false;}
   }
-  if(robot_.ready(max_age_) && robot_.stopped() && !nav_->busy()) {
+  if(robot_.ready(max_age_) && robot_.stopped() && !motion_busy()) {
     const auto actions=book_->actions;
     for(const auto& a:actions) if(a.at("actionStatus")=="RUNNING") {
       const auto type=a.at("actionType").get<std::string>();
@@ -414,7 +419,8 @@ void BridgeNode::tick() {
     }
   }
   const bool station_busy=run_node_actions();
-  if(ready && !book_->paused && !book_->blocked && !nav_->busy() && !station_busy) {
+  if(creep_active_ || creep_arrived_) step_creep();
+  if(ready && !book_->paused && !book_->blocked && !motion_busy() && !creep_arrived_ && !station_busy) {
     const auto target=book_->next();
     if(!target.is_null()) {
       auto pose=node_pose(target);
@@ -435,6 +441,8 @@ void BridgeNode::tick() {
         edge_turn_=edge.value("rotationAllowed",true)?std::min(max_turn_,edge.value("maxRotationSpeed",max_turn_)):0.0;
         const auto start=node_pose(book_->order.at("nodes")[book_->index-1]);
         pose=navigation_target(start,pose,target.at("nodePosition").contains("theta"));
+        if(book_->index+1==book_->order.at("nodes").size() && start_park(target,start,pose)) {}  // parking handles it
+        else {
         guard_->authorize(start,pose);
         if(!guard_->contains(robot_.pose)) {book_->blocked=true;error_="OUTSIDE_AUTHORIZED_ROUTE";book_->persist();}
         else {if(charging_requested_) request_charging(false);
@@ -447,6 +455,7 @@ void BridgeNode::tick() {
           else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
                   "arrived off the node or sensors stale":nav_->failure();error_detail_for_=error_;book_->persist();}
         })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}}
+        }
       }
     }
   }
@@ -457,6 +466,99 @@ void BridgeNode::tick() {
     // VDA 2.0 requires numeric battery/safety fields. Do not publish fabricated healthy values.
     if(robot_.battery && !robot_.e_stop.empty()) {if(!online_) connection(true);publish_state();}
   }
+}
+void BridgeNode::publish_gated(const geometry_msgs::msg::Twist& request) {
+  // The one cmd_vel gate: Nav2's requests and the parking creep both pass here.
+  geometry_msgs::msg::Twist out;
+  const bool permit=commissioned_ && connected_ && transport_->connected() && localize_action_.is_null() &&
+    !book_->paused && !book_->blocked && (nav_->executing() || creep_active_) && robot_.ready(max_age_);
+  Pose projected=robot_.pose;
+  const double braking=std::abs(request.linear.x)*0.5 + request.linear.x*request.linear.x/0.2;
+  projected.x+=std::copysign(braking,request.linear.x)*std::cos(projected.yaw);
+  projected.y+=std::copysign(braking,request.linear.x)*std::sin(projected.yaw);
+  if(permit && std::isfinite(request.linear.x) && std::isfinite(request.angular.z) && guard_->contains(projected)) {
+    out.linear.x=std::clamp(request.linear.x,-edge_speed_,edge_speed_);
+    out.angular.z=std::clamp(request.angular.z,-edge_turn_,edge_turn_);
+  }
+  output_->publish(out);
+}
+bool BridgeNode::start_park(const Json& node,Pose start,Pose target) {
+  // Returns false when the node is not a parking spot (drive there normally).
+  if(!park_enable_ || map_grid_.empty()) return false;
+  const auto plan=plan_park(map_grid_,target,park_);
+  if(plan.mode==ParkMode::None) return false;
+  const auto id=node.value("nodeId",std::string(""));
+  if(!plan.ok) {
+    book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_="parking at "+id+": "+plan.reason;
+    error_detail_for_=error_;book_->persist();return true;
+  }
+  creep_plan_=plan;creep_node_=id;
+  log_event("execution","PARK_PLANNED",{{"nodeId",id},{"mode",park_mode_name(plan.mode)},
+    {"clearance",{{"front",plan.clearance[0]},{"back",plan.clearance[1]},{"left",plan.clearance[2]},{"right",plan.clearance[3]}}},
+    {"staging",{plan.staging.x,plan.staging.y,plan.staging.yaw}},{"creep",plan.creep},{"lateral",plan.lateral}});
+  // Leg 1: normal navigation to the staging pose, following the planned route.
+  guard_->authorize(start,plan.staging);
+  if(charging_requested_) request_charging(false);
+  navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(navigation_timeout_*1000));
+  if(!nav_->start(plan.staging,[this,id](bool ok){
+      const auto& st=creep_plan_.staging;
+      const double yaw_error=std::atan2(std::sin(st.yaw-robot_.pose.yaw),std::cos(st.yaw-robot_.pose.yaw));
+      if(ok && robot_.ready(max_age_) && std::hypot(st.x-robot_.pose.x,st.y-robot_.pose.y)<=tolerance_ && std::abs(yaw_error)<0.15) {
+        // Leg 2: the creep. Straight corridor from here to the spot (side: merge).
+        guard_->authorize(robot_.pose,creep_plan_.final_pose,std::max(rejoin_corridor_,std::abs(creep_plan_.lateral)+0.15));
+        edge_speed_=std::min(edge_speed_,park_creep_speed_);edge_turn_=std::min(max_turn_,0.25);
+        creep_active_=true;creep_arrived_=false;
+        creep_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(
+          ((creep_plan_.creep+std::abs(creep_plan_.lateral))/park_creep_speed_*2.0+15.0)*1000));
+        log_event("execution","PARK_STAGED",{{"nodeId",id}});
+      } else {
+        book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_="parking at "+id+": "+
+          (nav_->failure().empty()?std::string("did not reach the staging pose"):nav_->failure());
+        error_detail_for_=error_;book_->persist();
+      }
+    },rejoin_corridor_,[this](double length){
+      navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(
+        (navigation_timeout_+length/std::max(edge_speed_,1e-3))*1000));
+    })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}
+  return true;
+}
+void BridgeNode::step_creep() {
+  const auto target=book_->next();
+  if(target.is_null() || target.value("nodeId",std::string(""))!=creep_node_) {  // order changed / cancelled
+    creep_active_=creep_arrived_=false;guard_->revoke();return;
+  }
+  const auto& f=creep_plan_.final_pose;
+  const double c=std::cos(f.yaw), s=std::sin(f.yaw);
+  const double dx=robot_.pose.x-f.x, dy=robot_.pose.y-f.y;
+  const double along=dx*c+dy*s, lateral=-dx*s+dy*c;            // robot in the spot's frame
+  const double remaining=-creep_plan_.direction*along;          // distance still to go
+  if(creep_arrived_) {                                          // stopped on the spot -> node reached
+    if(!robot_.stopped()) return;
+    creep_arrived_=false;guard_->revoke();
+    const auto now_clear=plan_park(map_grid_,robot_.pose,park_);
+    log_event("execution","PARK_ARRIVED",{{"nodeId",creep_node_},{"mode",park_mode_name(creep_plan_.mode)},
+      {"offset",std::hypot(dx,dy)},{"clearance",{{"front",now_clear.clearance[0]},{"back",now_clear.clearance[1]},
+      {"left",now_clear.clearance[2]},{"right",now_clear.clearance[3]}}}});
+    if(std::hypot(dx,dy)<=tolerance_) book_->complete();
+    else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_="parking: stopped off the spot";
+          error_detail_for_=error_;book_->persist();}
+    return;
+  }
+  if(RobotState::Clock::now()>creep_deadline_) {
+    stop_fault("NAVIGATION_FAILED","parking creep did not reach the spot in time (blocked by the collision monitor?)");return;
+  }
+  if(book_->paused || book_->blocked) return;                   // tick already publishes zero
+  geometry_msgs::msg::Twist cmd;
+  if(remaining<=0.01) {                                         // there: stop, then confirm stationary
+    creep_active_=false;creep_arrived_=true;publish_gated(cmd);output_->publish(cmd);return;
+  }
+  // Pure pursuit on the parking line; lookahead shrinks near the spot.
+  const double look=std::clamp(remaining,0.15,0.30);
+  const double offset=creep_plan_.direction>0?std::atan2(-lateral,look):std::atan2(lateral,look);
+  const double err=std::atan2(std::sin(f.yaw+offset-robot_.pose.yaw),std::cos(f.yaw+offset-robot_.pose.yaw));
+  cmd.linear.x=creep_plan_.direction*park_creep_speed_;
+  cmd.angular.z=std::clamp(1.2*err,-0.25,0.25);
+  publish_gated(cmd);
 }
 void BridgeNode::start_approach(const Json& node,double distance) {
   // Approach leg onto the first node. Same Nav2Executor as an edge: the cmd_vel

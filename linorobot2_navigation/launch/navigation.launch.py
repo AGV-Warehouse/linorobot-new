@@ -63,6 +63,10 @@ def generate_launch_description():
         [FindPackageShare('linorobot2_navigation'), 'scripts', 'object_boxes.py']
     )
 
+    wall_park_path = PathJoinSubstitution(
+        [FindPackageShare('linorobot2_navigation'), 'scripts', 'wall_park.py']
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             name='sim', 
@@ -111,6 +115,15 @@ def generate_launch_description():
         ExecuteProcess(
             cmd=['python3', object_boxes_path],
             name='object_boxes',
+            output='screen'
+        ),
+
+        # Park next to a wall: /park_goal (PoseStamped) -> staging pose via
+        # navigate_to_pose, then a slow creep on cmd_vel_nav (smoother + lidar
+        # collision monitor still apply). The map page's "park here" sends it.
+        ExecuteProcess(
+            cmd=['python3', wall_park_path],
+            name='wall_park',
             output='screen'
         ),
 

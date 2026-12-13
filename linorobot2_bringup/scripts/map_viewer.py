@@ -47,7 +47,8 @@ try:  # camera objects are optional; the viewer works without vision_msgs
     from vision_msgs.msg import Detection3DArray
 except ImportError:
     Detection3DArray = None
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped
+from std_msgs.msg import String
 
 PORT = 8000
 UPSCALE = 4          # pixels per map cell, makes the image easier to see
@@ -118,7 +119,23 @@ class MapRenderer(Node):
         # so AMCL can be (re)localized from the browser.
         self._initpose_pub = self.create_publisher(
             PoseWithCovarianceStamped, '/initialpose', 10)
+        # "park here": wall_park.py (navigation stack) parks next to a wall.
+        self._park_pub = self.create_publisher(PoseStamped, '/park_goal', 10)
+        self._park_status = None
+        self.create_subscription(String, '/park_status', self._on_park_status, map_qos)
         self.get_logger().info(f'Map viewer up. Browse to http://<jetson-ip>:{PORT}')
+
+    def _on_park_status(self, msg):
+        with self._lock:
+            self._park_status = msg.data
+
+    def publish_park_goal(self, x, y, yaw):
+        m = PoseStamped()
+        m.header.frame_id = 'map'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.pose.position.x, m.pose.position.y = x, y
+        m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+        self._park_pub.publish(m)
 
     def publish_initial_pose(self, x, y, yaw):
         msg = PoseWithCovarianceStamped()
@@ -287,6 +304,7 @@ class MapRenderer(Node):
                                'seq': self._seq, 'pose': pose,
                                'plan': plan, 'goal': goal,
                                'boxes': self._cam_boxes,
+                               'park': self._park_status,
                                'objects': objects}).encode()
 
     @staticmethod
@@ -319,7 +337,9 @@ path in <span style="color:#3c6">green</span>,
 camera objects in <span style="color:#f80">orange</span></h3>
 <div id="bar">hover over the map for coordinates</div>
 <div id="wrap"><img id="m" src="/map.png"><canvas id="ov"></canvas></div>
-<div><button id="posebtn">&#128205; set robot pose</button></div>
+<div><button id="posebtn">&#128205; set robot pose</button>
+<button id="parkbtn">&#127359; park here (next to a wall)</button></div>
+<div id="parkstat" style="font-family:monospace;font-size:13px;color:#fc6;min-height:1.2em"></div>
 <pre id="goal"></pre>
 <h3>Camera &mdash; what the object detector sees</h3>
 <img id="cam" alt="camera"><div id="camnote">waiting for the camera&hellip;
@@ -409,6 +429,9 @@ camera objects in <span style="color:#f80">orange</span></h3>
      img.src = '/map.png?' + seq;      // reload image only when the map changed
    }
    drawRobot();
+   if(meta.park){ try{ const p = JSON.parse(meta.park);
+     document.getElementById('parkstat').textContent = 'park: ' + (p.result || p.state) +
+       (p.mode ? ' (' + p.mode + ')' : '') + (p.detail ? ' — ' + p.detail : ''); }catch(e){} }
  }
  setInterval(tick, __POLL__);
  tick();
@@ -442,6 +465,16 @@ camera objects in <span style="color:#f80">orange</span></h3>
    bar.textContent = poseMode ? 'click where the robot IS' : 'pose mode off';
  });
 
+ // Park mode: click 1 = where the robot should END UP (centre), click 2 = the
+ // direction it should face there. wall_park.py works out nose/side/back.
+ let parkMode = 0, parkXY = null;
+ const parkbtn = document.getElementById('parkbtn');
+ parkbtn.addEventListener('click', ()=>{
+   parkMode = parkMode ? 0 : 1; parkXY = null; poseMode = 0; posebtn.style.background = '';
+   parkbtn.style.background = parkMode ? '#fc6' : '';
+   bar.textContent = parkMode ? 'click where the robot should be PARKED (its centre)' : 'park mode off';
+ });
+
  img.addEventListener('click', async e=>{
    const c = mapCoords(e);
    if(!c) return;
@@ -449,6 +482,20 @@ camera objects in <span style="color:#f80">orange</span></h3>
      poseXY = c;
      poseMode = 2;
      bar.textContent = `position (${c[0].toFixed(2)}, ${c[1].toFixed(2)}) — now click a point the robot is FACING`;
+     return;
+   }
+   if(parkMode === 1){
+     parkXY = c; parkMode = 2;
+     bar.textContent = `park spot (${c[0].toFixed(2)}, ${c[1].toFixed(2)}) — now click the direction the robot should FACE when parked`;
+     return;
+   }
+   if(parkMode === 2){
+     const yaw = Math.atan2(c[1]-parkXY[1], c[0]-parkXY[0]);
+     try{
+       await fetch(`/park?x=${parkXY[0].toFixed(3)}&y=${parkXY[1].toFixed(3)}&yaw=${yaw.toFixed(3)}`);
+       bar.textContent = `park goal sent: x=${parkXY[0].toFixed(2)} y=${parkXY[1].toFixed(2)} yaw=${yaw.toFixed(2)}`;
+     }catch(err){ bar.textContent = 'failed to send park goal'; }
+     parkMode = 0; parkXY = null; parkbtn.style.background = '';
      return;
    }
    if(poseMode === 2){
@@ -513,6 +560,15 @@ def make_handler(node):
                     self._send(jpg, 'image/jpeg')
             elif self.path.startswith('/meta.json'):
                 self._send(node.meta_json(), 'application/json')
+            elif self.path.startswith('/park?'):
+                from urllib.parse import urlparse, parse_qs
+                q = parse_qs(urlparse(self.path).query)
+                try:
+                    node.publish_park_goal(
+                        float(q['x'][0]), float(q['y'][0]), float(q['yaw'][0]))
+                    self._send(b'ok', 'text/plain')
+                except (KeyError, ValueError):
+                    self._send(b'bad params', 'text/plain')
             elif self.path.startswith('/set_initialpose'):
                 from urllib.parse import urlparse, parse_qs
                 q = parse_qs(urlparse(self.path).query)
