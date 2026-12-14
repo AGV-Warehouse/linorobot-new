@@ -83,8 +83,11 @@ controller_server:
     general_goal_checker:
       stateful: true
       plugin: nav2_controller::SimpleGoalChecker
-      xy_goal_tolerance: 0.1
-      yaw_goal_tolerance: 0.15
+      # Tighter than the bridge's own checks (arrival_tolerance_m 0.12, heading
+      # 0.15 rad): Nav2 stopping right at 0.15 rad made the bridge reject the
+      # parking staging pose on AMCL jitter ("did not reach the staging pose").
+      xy_goal_tolerance: 0.08
+      yaw_goal_tolerance: 0.10
     FollowPath:
       plugin: nav2_rotation_shim_controller::RotationShimController
       primary_controller: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController

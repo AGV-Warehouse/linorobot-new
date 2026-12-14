@@ -544,7 +544,9 @@ bool BridgeNode::start_park(const Json& node,Pose start,Pose target) {
         log_event("execution","PARK_STAGED",{{"nodeId",id}});
       } else {
         book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_="parking at "+id+": "+
-          (nav_->failure().empty()?std::string("did not reach the staging pose"):nav_->failure());
+          (nav_->failure().empty()?std::string("did not reach the staging pose (")+
+           std::to_string(std::hypot(st.x-robot_.pose.x,st.y-robot_.pose.y)).substr(0,5)+" m, "+
+           std::to_string(std::abs(yaw_error)).substr(0,5)+" rad off"+(robot_.ready(max_age_)?"":", sensors stale")+")":nav_->failure());
         error_detail_for_=error_;book_->persist();
       }
     },rejoin_corridor_,[this](double length){
