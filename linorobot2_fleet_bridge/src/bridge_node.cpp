@@ -467,8 +467,13 @@ void BridgeNode::tick() {
         }
         else if(book_->index+1==book_->order.at("nodes").size() && start_park(target,start,pose)) {unparked_ready_=false;}  // parking handles it
         else {
-        if(unparked_ready_) {  // left a spot and this edge ends the order: plan from here
-          unparked_ready_=false;guard_->authorize(robot_.pose,pose,rejoin_corridor_);
+        // Left a spot and this edge ends the order: plan from here and gate on a
+        // corridor around the Nav2 plan, not the straight robot->node line (the
+        // controller strays from that line while turning and the gate silently
+        // zeroed cmd_vel: "no progress" leaving S4, 2026-12-13).
+        double plan_corridor=0;
+        if(unparked_ready_) {
+          unparked_ready_=false;guard_->authorize(robot_.pose,pose,rejoin_corridor_);plan_corridor=rejoin_corridor_;
         } else
         guard_->authorize(start,pose);
         if(!guard_->contains(robot_.pose)) {book_->blocked=true;error_="OUTSIDE_AUTHORIZED_ROUTE";book_->persist();}
@@ -481,6 +486,9 @@ void BridgeNode::tick() {
              (!heading_required || std::abs(yaw_error)<0.15)) book_->complete();
           else {book_->blocked=true;error_="NAVIGATION_FAILED";error_detail_=nav_->failure().empty()?
                   "arrived off the node or sensors stale":nav_->failure();error_detail_for_=error_;book_->persist();}
+        },plan_corridor,[this](double length){
+          navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(
+            (navigation_timeout_+length/std::max(edge_speed_,1e-3))*1000));
         })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}}
         }
       }
