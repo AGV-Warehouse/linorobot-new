@@ -1,0 +1,7 @@
+image: map_20261022_1853.pgm
+mode: trinary
+resolution: 0.02500000037252903
+origin: [-4.149128508324499, -7.019263938213488, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
