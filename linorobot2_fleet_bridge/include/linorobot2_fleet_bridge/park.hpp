@@ -51,6 +51,8 @@ struct ParkParams {
   double min_gap_back=0.10;    // back: rear lidar view is masked (battery box)
   double stage_min=0.45, stage_max=0.90, stage_step=0.05;
   double turn_radius=0.40;     // must be free around the staging centre (corner sweep 0.389)
+  double unpark_min=0.30;      // back out at least this far: the camera turn-stop zone (0.42 m)
+                               // sees furniture the map misses, e.g. the couch at S4 (2026-12-13)
   double side_offset_step=0.05, side_offset_max=0.30;  // side: shift staging away from the wall
 };
 
@@ -196,7 +198,7 @@ inline ParkPlan plan_unpark(const Grid& g, Pose here, const ParkParams& k=ParkPa
     for(double o=k.side_offset_step;o<=k.side_offset_max+1e-9;o+=k.side_offset_step) lats.push_back(wall_left?-o:o);
   for(int dir:{first,-first})
     for(double lat:lats)
-      for(double d=0.10;d<=k.stage_max+1e-9;d+=k.stage_step) {
+      for(double d=k.unpark_min;d<=k.stage_max+1e-9;d+=k.stage_step) {
         Pose st{here.x+dir*d*c-lat*s,here.y+dir*d*s+lat*c,here.yaw};
         if(!disc_free(g,st.x,st.y,k.turn_radius)) continue;
         bool ok=true;

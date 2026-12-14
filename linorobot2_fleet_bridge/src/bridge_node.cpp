@@ -47,6 +47,7 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
   park_.detect=declare_parameter("park_detect_m",0.15);
   park_.min_gap=declare_parameter("park_min_gap_m",0.05);
   park_.min_gap_back=declare_parameter("park_min_gap_back_m",0.10);
+  park_.unpark_min=declare_parameter("park_unpark_min_m",0.30);
   park_creep_speed_=declare_parameter("park_creep_speed",0.03);
   if(!std::isfinite(park_.detect+park_.min_gap+park_.min_gap_back+park_creep_speed_) || park_.min_gap<0.02 ||
      park_.min_gap_back<0.02 || park_.detect<park_.min_gap || park_creep_speed_<=0 || park_creep_speed_>0.05)
