@@ -1476,3 +1476,23 @@ desired_linear_vel / the 0.05 m/s cap unchanged. Normal approaches now also stay
 out of the camera creep band (<= 0.035 m/s, parking creep only). Suggested by
 the server-side session. Pass: short approaches (< 0.6 m, all inside
 approach_velocity_scaling_dist) reach the node without "Failed to make progress".
+
+## 56. Field fixes from the first parking runs at S4 (2026-12-13, other session)
+
+Committed on the robot by the parallel session (Wea3el), brought onto this
+branch unchanged:
+- `1946b91` Unpark backs out at least `park_unpark_min_m` (0.30): the shortest
+  exit (0.15 m) left the couch inside the camera turn-stop circle (0.42 m), so the
+  robot still could not turn and Nav2 aborted for no progress. Ported to
+  `wall_park.py` (UNPARK_MIN) so both stacks behave the same.
+- `ccfb027` CameraStop `reversing` polygon: the 0.42 m circle stopped the robot
+  from backing AWAY from the couch it saw ahead (unpark never moved). Now the same
+  3.5 cm band ahead of the front edge as `creeping`; the rear is the lidar's.
+- `95fdab6` Fleet costmaps at 2.5 cm cells (= map_new) and footprint_padding 0:
+  with 5 cm cells + 1 cm padding a wall cell could touch the footprint outline
+  5 cm from a wall, so RPP reported "collision ahead" on the way to the S4
+  staging pose. The global costmap already took the map's 2.5 cm via the static
+  layer; the LOCAL costmap now has 4x the cells (120x120 at 5 Hz) -- watch the
+  controller's "Control loop missed its desired rate" warnings and CPU.
+Checks: test_park 10/10, wall_park --selftest PASS with UNPARK_MIN. Still to do
+on the robot: a full park -> next order -> unpark run at S4 with these settings.

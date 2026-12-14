@@ -34,6 +34,8 @@ MIN_GAP_BACK = 0.10    # back: rear lidar view masked by the battery box
 STAGE_MIN, STAGE_MAX, STAGE_STEP = 0.45, 0.90, 0.05
 TURN_RADIUS = 0.40     # free around the staging centre
 SIDE_OFFSET_STEP, SIDE_OFFSET_MAX = 0.05, 0.30
+UNPARK_MIN = 0.30      # back out at least this far (park.hpp unpark_min): the camera
+                       # turn-stop zone (0.42 m) sees furniture the map misses
 CREEP_SPEED = 0.03
 
 
@@ -207,7 +209,7 @@ def plan_unpark(g, here, slack=0.06):
             o += SIDE_OFFSET_STEP
     for direction in (first, -first):
         for lat in lats:
-            d = 0.10
+            d = UNPARK_MIN
             while d <= STAGE_MAX + 1e-9:
                 sx, sy = x + direction * d * c - lat * s, y + direction * d * s + lat * c
                 if disc_free(g, sx, sy, TURN_RADIUS):
