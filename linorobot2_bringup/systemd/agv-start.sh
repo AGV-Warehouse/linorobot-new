@@ -107,7 +107,8 @@ case "$1" in
     echo "agv-start: waiting for /odom/unfiltered"
     until timeout 10 ros2 topic echo /odom/unfiltered --once >/dev/null 2>&1; do sleep 2; done
     echo "agv-start: mapping (SLAM + explorer, paused) -- save with /agv/save_map"
-    exec ros2 launch linorobot2_mapping mapping.launch.py resolution:="${AGV_MAPPING_RESOLUTION:-0.025}"
+    exec ros2 launch linorobot2_mapping mapping.launch.py resolution:="${AGV_MAPPING_RESOLUTION:-0.025}" \
+      publish_mode_contract:=false
     ;;
   *)
     echo "usage: $0 bringup|navigation|camera|fleet|mapping" >&2; exit 2 ;;

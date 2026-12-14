@@ -5,7 +5,7 @@ Mutually exclusive with `linorobot2_fleet_bridge` and `agv-navigation` (AMCL / m
 
 from launch import LaunchContext, LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -70,13 +70,25 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_explorer', default_value='true'),
         DeclareLaunchArgument('auto_start_explore', default_value='false'),
         DeclareLaunchArgument(
+            'publish_mode_contract', default_value='true',
+            description='false when agv_mode_manager (agv-bringup) owns /agv/control_mode'),
+        DeclareLaunchArgument(
             'maps_dir',
             default_value='~/linorobot2_ws/src/linorobot-new/linorobot2_navigation/maps',
         ),
         Node(
+            condition=IfCondition(LaunchConfiguration('publish_mode_contract')),
             package='linorobot2_mapping',
             executable='mode_guard',
             name='mapping_mode_guard',
+            output='screen',
+        ),
+        Node(
+            condition=UnlessCondition(LaunchConfiguration('publish_mode_contract')),
+            package='linorobot2_mapping',
+            executable='mode_guard',
+            name='mapping_mode_guard',
+            arguments=['--no-contract'],
             output='screen',
         ),
         IncludeLaunchDescription(

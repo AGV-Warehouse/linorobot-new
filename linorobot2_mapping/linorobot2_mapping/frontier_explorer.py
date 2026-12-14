@@ -152,6 +152,37 @@ def select_next_frontier(
     return best
 
 
+SIDE_ZH = {'front': '前', 'rear': '后', 'left': '左', 'right': '右'}
+
+
+def footprint_crowding(points, *, half_len=0.275, half_wid=0.275, margin=0.05, self_inset=0.03):
+    """Is the robot boxed in at its start pose?
+
+    points: (x, y) lidar returns in the base frame. Returns None, or
+    (gap_m, side) for the closest return within `margin` of the footprint
+    rectangle. side is e.g. 'left' or 'front-left'. Nav2 treats such a start as
+    already in collision: the turn toward the goal is blocked and the robot only
+    cycles spin / 0.15 m backup recoveries. Returns deeper than `self_inset`
+    inside the footprint are the robot's own body and are ignored.
+    """
+    best = None
+    for x, y in points:
+        dx = abs(x) - half_len
+        dy = abs(y) - half_wid
+        if dx < -self_inset and dy < -self_inset:
+            continue                      # inside the body: a self return
+        gap = math.hypot(max(dx, 0.0), max(dy, 0.0))
+        if gap > margin or (best is not None and gap >= best[0]):
+            continue
+        parts = []
+        if dx > -self_inset:
+            parts.append('front' if x > 0 else 'rear')
+        if dy > -self_inset:
+            parts.append('left' if y > 0 else 'right')
+        best = (gap, '-'.join(parts))
+    return best
+
+
 def main(argv=None):
     import rclpy
     from rclpy.action import ActionClient
@@ -160,6 +191,7 @@ def main(argv=None):
     from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
     from nav2_msgs.action import NavigateToPose
     from nav_msgs.msg import OccupancyGrid
+    from sensor_msgs.msg import LaserScan
     from std_msgs.msg import Bool, String
     from std_srvs.srv import SetBool
     from rclpy.time import Time
@@ -187,6 +219,8 @@ def main(argv=None):
             self._base_frame = str(self.get_parameter('base_frame').value)
             self._tf_buffer = Buffer()
             self._tf_listener = TransformListener(self._tf_buffer, self)
+            self._scan = None
+            self.declare_parameter('start_margin_m', 0.05)
             self._blacklist = []
             self._active_goal = None
             self._goal_handle = None
@@ -211,6 +245,7 @@ def main(argv=None):
                 10,
             )
             self.create_subscription(Bool, '/agv/explore/enable', self._on_enable_topic, 10)
+            self.create_subscription(LaserScan, '/scan', self._on_scan, 5)
             self.create_service(SetBool, '/agv/explore/set_enabled', self._on_enable_srv)
             self._status_pub = self.create_publisher(String, '/agv/explore/status', 10)
             self._nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
@@ -276,6 +311,44 @@ def main(argv=None):
             )
             self._status_pub.publish(msg)
 
+        def _on_scan(self, msg):
+            self._scan = msg
+
+        def _scan_points_base(self):
+            """Latest /scan in the base frame as (x, y), or None if unavailable."""
+            m = self._scan
+            if m is None:
+                return None
+            try:
+                t = self._tf_buffer.lookup_transform(self._base_frame, m.header.frame_id, Time())
+            except Exception:
+                return None
+            q, o = t.transform.rotation, t.transform.translation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            c, s = math.cos(yaw), math.sin(yaw)
+            pts = []
+            for i, r in enumerate(m.ranges):
+                if not (m.range_min < r < 1.0) or not math.isfinite(r):
+                    continue
+                a = m.angle_min + i * m.angle_increment
+                lx, ly = r * math.cos(a), r * math.sin(a)
+                pts.append((o.x + c * lx - s * ly, o.y + s * lx + c * ly))
+            return pts
+
+        def _boxed_in_reason(self):
+            pts = self._scan_points_base()
+            if pts is None:
+                return None
+            hit = footprint_crowding(pts, margin=float(self.get_parameter('start_margin_m').value))
+            if hit is None:
+                return None
+            gap, side = hit
+            side_zh = ''.join(SIDE_ZH[s] for s in side.split('-'))
+            return (f'机器人{side_zh}侧距障碍物仅 {gap * 100:.0f} cm，无法安全起步：'
+                    f'请先手动把机器人移到开阔处（四周留出约 0.5 m）再开始自动扫图 '
+                    f'(robot is {gap * 100:.0f} cm from an obstacle on its {side}: '
+                    f'drive it into open space first)')
+
         def _pose_from_tf(self):
             try:
                 t = self._tf_buffer.lookup_transform('map', self._base_frame, Time())
@@ -324,6 +397,11 @@ def main(argv=None):
                 self._blacklist,
                 blacklist_radius_m=float(self.get_parameter('blacklist_radius_m').value),
             )
+            boxed = self._boxed_in_reason() if candidate is not None else None
+            if boxed is not None:
+                self.get_logger().warn(boxed)
+                self._set_enabled(False, boxed)
+                return
             if candidate is None:
                 self._enabled = False
                 self._state = 'COMPLETED'

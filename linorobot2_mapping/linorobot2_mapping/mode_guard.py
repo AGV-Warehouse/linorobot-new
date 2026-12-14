@@ -51,6 +51,11 @@ def parse_args(argv=None):
         help='Override active bridge/AMCL conflict detection (not recommended).',
     )
     parser.add_argument(
+        '--no-contract',
+        action='store_true',
+        help='Do not publish /agv/control_mode (the robot\'s agv_mode_manager owns it).',
+    )
+    parser.add_argument(
         '--check-interval',
         type=float,
         default=2.0,
@@ -73,7 +78,9 @@ def main(argv=None):
         durability=DurabilityPolicy.TRANSIENT_LOCAL,
         reliability=ReliabilityPolicy.RELIABLE,
     )
-    pub = node.create_publisher(String, '/agv/control_mode', qos)
+    # One publisher on the latched topic: a second one re-sent every 2 s would
+    # overwrite agv_mode_manager's "switching" status mid-switch.
+    pub = None if args.no_contract else node.create_publisher(String, '/agv/control_mode', qos)
 
     def check_graph():
         names = [
@@ -88,9 +95,10 @@ def main(argv=None):
                 % ', '.join(conflicts)
             )
             return False
-        msg = String()
-        msg.data = json.dumps(MODE_CONTRACT, ensure_ascii=True)
-        pub.publish(msg)
+        if pub is not None:
+            msg = String()
+            msg.data = json.dumps(MODE_CONTRACT, ensure_ascii=True)
+            pub.publish(msg)
         return True
 
     node.get_logger().warn(

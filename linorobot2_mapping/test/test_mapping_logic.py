@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from linorobot2_mapping.frontier_explorer import find_frontiers, select_next_frontier
+from linorobot2_mapping.frontier_explorer import find_frontiers, footprint_crowding, select_next_frontier
 from linorobot2_mapping.map_saver_node import sanitize_map_name
 from linorobot2_mapping.mode_guard import find_conflicting_mapping_nodes
 
@@ -120,3 +120,12 @@ def test_robot_preflight_evaluator_covers_direct_mapping_and_fleet():
     )
     assert r_fleet['ready'] is True
     assert any(c['name'] == 'fleet_safety_inputs' and c['status'] == 'WARN' for c in r_fleet['checks'])
+
+
+def test_footprint_crowding_flags_a_boxed_in_start():
+    # 2026-12-14: obstacle 0.5 cm off the left side -> Nav2 only cycled recoveries.
+    gap, side = footprint_crowding([(-0.04, 0.28), (0.9, 0.0)])
+    assert side == 'left' and gap < 0.01
+    assert footprint_crowding([(0.30, -0.30)])[1] == 'front-right'
+    # open space and the robot's own body (deep inside the footprint) are ignored
+    assert footprint_crowding([(0.40, 0.0), (0.0, -0.40), (0.1, 0.1)]) is None

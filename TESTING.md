@@ -1529,3 +1529,26 @@ Pass criteria:
 
 Verified 2026-12-14: fleet -> mapping -> fleet -> mapping, each switch about 2 s
 to the new unit active, about 50 s until Nav2 is fully active.
+
+## 58. Exploration refuses a boxed-in start; one publisher on /agv/control_mode
+
+What changed: the frontier explorer reads its pose from TF map->base_footprint
+(slam_toolbox's /pose only appears after the robot moves, so a parked robot
+never started). Before each new goal it checks the latest /scan against the
+footprint (0.275 m square): a return within 5 cm (`start_margin_m`) pauses
+exploration with a reason naming the side, instead of Nav2 cycling spin / 0.15 m
+backup recoveries (2026-12-14: parked 0.5 cm from something on the left, it
+only backed up and spun). Returns deeper than 3 cm inside the footprint count
+as the robot itself. mode_guard no longer publishes /agv/control_mode when
+started by agv-start.sh (`publish_mode_contract:=false`): its 2 s republish
+could overwrite agv_mode_manager's "switching".
+
+Pass criteria:
+1. `cd linorobot2_mapping && python3 -m pytest -q test` passes (incl.
+   test_footprint_crowding_flags_a_boxed_in_start).
+2. `ros2 topic info /agv/control_mode` in mapping mode: Publisher count 1.
+3. Robot parked within 5 cm of an obstacle, start exploration: state PAUSED
+   within 2 s, reason "...左侧距障碍物仅 N cm..." / "(robot is N cm from an
+   obstacle on its left ...)", and the robot does not move.
+4. Robot in open space (more than 5 cm clear on all sides), start exploration:
+   goals are sent and it drives forward to the frontier.
