@@ -1552,3 +1552,35 @@ Pass criteria:
    obstacle on its left ...)", and the robot does not move.
 4. Robot in open space (more than 5 cm clear on all sides), start exploration:
    goals are sent and it drives forward to the frontier.
+
+## 59. Explorer: reachable goal points, progress-aware timeouts, honest finish
+
+What changed (frontier_explorer.py), after a run where 0 of 6 goals were
+reached and it still reported COMPLETED with 3 frontiers left:
+- Goal = a known-free point about 0.4 m back from the frontier (at least
+  0.15 m inside known space, 0.35 m from obstacles), connected to the robot
+  through cells with 0.30 m clearance. Search 0.8 m, then 1.5 m. It arrives
+  facing the frontier. Frontiers with no such point are skipped.
+- On the 45 s timeout, the goal is extended (up to 3 times) if the robot got
+  0.30 m or more closer, instead of being given up.
+- Given-up frontiers come back after 2 m of driving, or on a new start. A
+  spot that failed 3 times stays given up.
+- COMPLETED only when no frontiers are left. Frontiers left but none reachable
+  gives PAUSED with "N frontiers left, none reachable". Status adds
+  `unreachableFrontiers`.
+- Frontier detection uses numpy/scipy (distance transform): 1.42 s to 0.02 s
+  on a 324x262 map (it used to block the 1 s tick).
+
+Pass criteria:
+1. `cd linorobot2_mapping && python3 -m pytest -q test`: 9 passed.
+2. Dry run on the live map (see the session log for 2026-12-14): every frontier
+   gets a goal point in known space.
+3. Live run: goals are reached (visitedGoals > 0), the journal shows
+   "frontier (...) -> goal (...)" lines, and the run ends in COMPLETED only
+   when frontiersCount is 0.
+
+Keeping a map across an explorer redeploy (a mapping restart wipes SLAM):
+`ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph "{filename: '<maps>/<name>'}"`,
+restart mapping, then
+`ros2 service call /slam_toolbox/deserialize_map slam_toolbox/srv/DeserializePoseGraph "{filename: '<maps>/<name>', match_type: 2, initial_pose: {x: X, y: Y, theta: YAW}}"`
+with the map->base_footprint pose read before the restart.

@@ -129,3 +129,47 @@ def test_footprint_crowding_flags_a_boxed_in_start():
     assert footprint_crowding([(0.30, -0.30)])[1] == 'front-right'
     # open space and the robot's own body (deep inside the footprint) are ignored
     assert footprint_crowding([(0.40, 0.0), (0.0, -0.40), (0.1, 0.1)]) is None
+
+
+def _room_with_doorway(gap_cells):
+    # 80x40 @ 0.05 m: left room free, wall at col 40 with a doorway of
+    # gap_cells rows, unknown beyond col 50 on the right side.
+    w, h, res = 80, 40, 0.05
+    data = [0] * (w * h)
+    for r in range(h):
+        for c in range(w):
+            if r in (0, h - 1) or c in (0, w - 1):
+                data[r * w + c] = 100
+            elif c == 40 and not (20 - gap_cells // 2 <= r < 20 + (gap_cells + 1) // 2):
+                data[r * w + c] = 100
+            elif c > 50:
+                data[r * w + c] = -1
+    return data, w, h, res
+
+
+def test_frontier_goal_point_backs_off_into_known_reachable_space():
+    from linorobot2_mapping.frontier_explorer import frontier_goal_point
+    data, w, h, res = _room_with_doorway(20)          # 1.0 m doorway
+    fr = find_frontiers(data, w, h, res, 0.0, 0.0, min_cells=3, clearance_m=0.20)
+    assert fr, 'frontier at the unknown edge'
+    goal = frontier_goal_point(data, w, h, res, 0.0, 0.0, fr[0], (1.0, 1.0),
+                               clearance_m=0.20, pass_clearance_m=0.20)
+    assert goal is not None
+    assert goal[0] < fr[0]['x'] - 0.15                # inside known space, robot side
+    # the same frontier behind a 0.3 m slot is not reachable for this robot
+    data, w, h, res = _room_with_doorway(6)
+    fr = find_frontiers(data, w, h, res, 0.0, 0.0, min_cells=3, clearance_m=0.20)
+    goals = [frontier_goal_point(data, w, h, res, 0.0, 0.0, f, (1.0, 1.0),
+                                 clearance_m=0.20, pass_clearance_m=0.20) for f in fr]
+    assert all(g is None or g[0] < 2.0 for g in goals)
+
+
+def test_timeout_and_failure_bookkeeping():
+    from linorobot2_mapping.frontier_explorer import record_failure, timeout_action
+    assert timeout_action(3.0, 2.5, 0) == 'extend'       # 0.5 m closer: keep going
+    assert timeout_action(3.0, 2.9, 0) == 'give_up'      # stuck
+    assert timeout_action(3.0, 1.0, 3) == 'give_up'      # extensions used up
+    fails = []
+    assert record_failure(fails, 1.0, 1.0) == 1
+    assert record_failure(fails, 1.2, 1.1) == 2          # same spot (within 0.45 m)
+    assert record_failure(fails, 3.0, 1.0) == 1

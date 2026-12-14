@@ -9,13 +9,25 @@ import json
 import math
 import time
 
+import numpy as np
+from scipy import ndimage
 
-def _is_free(val):
-    return 0 <= val < 50
+
+def _grid(data, width, height):
+    return np.asarray(data[:width * height], dtype=np.int16).reshape(height, width)
 
 
-def _is_occupied(val):
-    return val >= 65
+def clearance_mask(grid, resolution, clearance_m):
+    """Known-free cells (0 <= v < 50) farther than `clearance_m` from any
+    occupied cell (v >= 65). Distance transform instead of per-cell dilation:
+    the old loop took 1.4 s on a 324x262 map, longer than the 1 s tick."""
+    free = (grid >= 0) & (grid < 50)
+    occupied = grid >= 65
+    if not occupied.any():
+        return free
+    clearance_cells = max(0, int(math.ceil(clearance_m / resolution)))
+    dist = ndimage.distance_transform_edt(~occupied)
+    return free & (dist > clearance_cells)
 
 
 def find_frontiers(
@@ -37,89 +49,119 @@ def find_frontiers(
     """
     if width <= 0 or height <= 0 or resolution <= 0 or len(data) < width * height:
         return []
-
-    clearance_cells = max(0, int(math.ceil(clearance_m / resolution)))
-    blocked = bytearray(width * height)
-    if clearance_cells > 0:
-        for row in range(height):
-            row_off = row * width
-            for col in range(width):
-                if _is_occupied(data[row_off + col]):
-                    r0 = max(0, row - clearance_cells)
-                    r1 = min(height - 1, row + clearance_cells)
-                    c0 = max(0, col - clearance_cells)
-                    c1 = min(width - 1, col + clearance_cells)
-                    for rr in range(r0, r1 + 1):
-                        rr_off = rr * width
-                        for cc in range(c0, c1 + 1):
-                            if math.hypot(cc - col, rr - row) <= clearance_cells:
-                                blocked[rr_off + cc] = 1
-    else:
-        for idx in range(width * height):
-            if _is_occupied(data[idx]):
-                blocked[idx] = 1
-
-    is_frontier = bytearray(width * height)
-    for row in range(height):
-        row_off = row * width
-        for col in range(width):
-            idx = row_off + col
-            if blocked[idx] or not _is_free(data[idx]):
-                continue
-            touches_unknown = False
-            for dr in (-1, 0, 1):
-                nr = row + dr
-                if nr < 0 or nr >= height:
-                    continue
-                nr_off = nr * width
-                for dc in (-1, 0, 1):
-                    if dr == 0 and dc == 0:
-                        continue
-                    nc = col + dc
-                    if 0 <= nc < width and data[nr_off + nc] == -1:
-                        touches_unknown = True
-                        break
-                if touches_unknown:
-                    break
-            if touches_unknown:
-                is_frontier[idx] = 1
-
-    visited = bytearray(width * height)
+    grid = _grid(data, width, height)
+    ok = clearance_mask(grid, resolution, clearance_m)
+    near_unknown = ndimage.binary_dilation(grid == -1, structure=np.ones((3, 3), bool))
+    labels, count = ndimage.label(ok & near_unknown, structure=np.ones((3, 3), int))
     clusters = []
-    for start_row in range(height):
-        for start_col in range(width):
-            start_idx = start_row * width + start_col
-            if not is_frontier[start_idx] or visited[start_idx]:
-                continue
-            queue = deque([(start_row, start_col)])
-            visited[start_idx] = 1
-            cells = []
-            while queue:
-                r, c = queue.popleft()
-                cells.append((r, c))
-                for dr in (-1, 0, 1):
-                    nr = r + dr
-                    if nr < 0 or nr >= height:
-                        continue
-                    nr_off = nr * width
-                    for dc in (-1, 0, 1):
-                        if dr == 0 and dc == 0:
-                            continue
-                        nc = c + dc
-                        if 0 <= nc < width:
-                            n_idx = nr_off + nc
-                            if is_frontier[n_idx] and not visited[n_idx]:
-                                visited[n_idx] = 1
-                                queue.append((nr, nc))
-            if len(cells) >= min_cells:
-                avg_col = sum(c for _, c in cells) / len(cells)
-                avg_row = sum(r for r, _ in cells) / len(cells)
-                clusters.append({
-                    'x': origin_x + (avg_col + 0.5) * resolution,
-                    'y': origin_y + (avg_row + 0.5) * resolution,
-                    'size': len(cells),
-                })
+    for idx in range(1, count + 1):
+        rows, cols = np.nonzero(labels == idx)
+        if len(rows) < min_cells:
+            continue
+        clusters.append({
+            'x': origin_x + (float(cols.mean()) + 0.5) * resolution,
+            'y': origin_y + (float(rows.mean()) + 0.5) * resolution,
+            'size': int(len(rows)),
+        })
     return clusters
+
+
+def frontier_goal_point(
+    data,
+    width,
+    height,
+    resolution,
+    origin_x,
+    origin_y,
+    frontier,
+    robot_xy,
+    *,
+    clearance_m=0.35,
+    pass_clearance_m=0.30,
+    backoff_m=0.40,
+    search_m=0.80,
+    unknown_margin_m=0.15,
+):
+    """A reachable place to drive to for exploring `frontier`, or None.
+
+    The frontier centroid itself sits on the edge of unknown space, often next
+    to walls: Nav2 then fails with "collision ahead" / no progress (2026-12-14:
+    0 of 6 goals reached). Instead pick a known-free cell with `clearance_m`
+    from obstacles, at least `unknown_margin_m` inside known space, about
+    `backoff_m` from the centroid (within `search_m`), and connected to the
+    robot through cells with `pass_clearance_m` (gaps of 2x that pass).
+    Returns (x, y) in the map frame.
+    """
+    if width <= 0 or height <= 0 or resolution <= 0 or len(data) < width * height:
+        return None
+    grid = _grid(data, width, height)
+    ok = clearance_mask(grid, resolution, clearance_m)
+    unknown = grid == -1
+    if unknown.any():
+        unk_dist = ndimage.distance_transform_edt(~unknown) * resolution
+        ok &= unk_dist >= unknown_margin_m
+    if not ok.any():
+        return None
+
+    def cell(x, y):
+        return (int((y - origin_y) / resolution), int((x - origin_x) / resolution))
+
+    # Reachability: same connected free region as the robot (or the nearest
+    # passable cell within 0.5 m, as the robot may sit closer to a wall).
+    passable = clearance_mask(grid, resolution, pass_clearance_m)
+    labels, _ = ndimage.label(passable, structure=np.ones((3, 3), int))
+    rr, rc = cell(*robot_xy)
+    reach_label = 0
+    if 0 <= rr < height and 0 <= rc < width:
+        reach_label = labels[rr, rc]
+        if reach_label == 0:
+            win = int(math.ceil(0.5 / resolution))
+            r0, r1 = max(0, rr - win), min(height, rr + win + 1)
+            c0, c1 = max(0, rc - win), min(width, rc + win + 1)
+            sub = labels[r0:r1, c0:c1]
+            ys, xs = np.nonzero(sub)
+            if len(ys):
+                k = int(np.argmin((ys + r0 - rr) ** 2 + (xs + c0 - rc) ** 2))
+                reach_label = sub[ys[k], xs[k]]
+    if reach_label:
+        ok &= labels == reach_label
+
+    fr, fc = cell(frontier['x'], frontier['y'])
+    win = int(math.ceil(search_m / resolution))
+    r0, r1 = max(0, fr - win), min(height, fr + win + 1)
+    c0, c1 = max(0, fc - win), min(width, fc + win + 1)
+    ys, xs = np.nonzero(ok[r0:r1, c0:c1])
+    if not len(ys):
+        return None
+    px = origin_x + (xs + c0 + 0.5) * resolution
+    py = origin_y + (ys + r0 + 0.5) * resolution
+    d = np.hypot(px - frontier['x'], py - frontier['y'])
+    keep = d <= search_m
+    if not keep.any():
+        return None
+    px, py, d = px[keep], py[keep], d[keep]
+    score = np.abs(d - backoff_m) + 0.05 * np.hypot(px - robot_xy[0], py - robot_xy[1])
+    k = int(np.argmin(score))
+    return float(px[k]), float(py[k])
+
+
+def timeout_action(start_dist, best_dist, extensions, *, min_progress_m=0.30, max_extensions=3):
+    """At a goal timeout: 'extend' if the robot got min_progress_m closer since
+    the timer started (still making headway), else 'give_up'."""
+    if extensions < max_extensions and start_dist - best_dist >= min_progress_m:
+        return 'extend'
+    return 'give_up'
+
+
+def record_failure(failures, x, y, *, radius_m=0.45):
+    """Count a failed frontier at (x, y); failures is a list of [x, y, n].
+    Returns the updated count for that spot."""
+    for item in failures:
+        if math.hypot(item[0] - x, item[1] - y) <= radius_m:
+            item[2] += 1
+            return item[2]
+    failures.append([x, y, 1])
+    return 1
 
 
 def select_next_frontier(
@@ -221,8 +263,21 @@ def main(argv=None):
             self._tf_listener = TransformListener(self._tf_buffer, self)
             self._scan = None
             self.declare_parameter('start_margin_m', 0.05)
-            self._blacklist = []
-            self._active_goal = None
+            self.declare_parameter('blacklist_expiry_travel_m', 2.0)
+            self.declare_parameter('max_failures', 3)
+            # Give-up list: temporary entries expire after the robot has driven
+            # blacklist_expiry_travel_m (new map data often opens a frontier up);
+            # a spot that failed max_failures times stays given up.
+            self._blacklist = []          # temporary (x, y) frontier centroids
+            self._failures = []           # [x, y, n] per frontier spot
+            self._travel = 0.0
+            self._last_xy = None
+            self._active_goal = None      # goal point actually sent to Nav2
+            self._active_frontier = None  # frontier centroid it explores
+            self._goal_start_dist = 0.0
+            self._goal_best_dist = 0.0
+            self._extensions = 0
+            self._unreachable = 0
             self._goal_handle = None
             self._goal_sent_at = 0.0
             self._visited_goals = 0
@@ -273,6 +328,8 @@ def main(argv=None):
                 self._state = 'PAUSED'
                 self._reason = reason or '自动扫图已暂停'
             else:
+                self._blacklist = []      # a fresh start: retry temporary give-ups
+                self._travel = 0.0
                 self._state = 'EXPLORING'
                 self._reason = reason or '正在扫描前沿边界'
             self._publish_status()
@@ -294,6 +351,20 @@ def main(argv=None):
                     pass
                 self._goal_handle = None
             self._active_goal = None
+            self._active_frontier = None
+
+        def _given_up(self):
+            limit = int(self.get_parameter('max_failures').value)
+            return list(self._blacklist) + [(x, y) for x, y, n in self._failures if n >= limit]
+
+        def _give_up_frontier(self, why):
+            if self._active_frontier is None:
+                return
+            fx, fy = self._active_frontier
+            n = record_failure(self._failures, fx, fy,
+                               radius_m=float(self.get_parameter('blacklist_radius_m').value))
+            self._blacklist.append((fx, fy))
+            self.get_logger().info(f'frontier ({fx:.2f}, {fy:.2f}) given up ({why}), failures {n}')
 
         def _publish_status(self):
             msg = String()
@@ -303,7 +374,8 @@ def main(argv=None):
                     'enabled': self._enabled,
                     'frontiersCount': self._frontiers_count,
                     'activeGoal': self._active_goal,
-                    'blacklistedCount': len(self._blacklist),
+                    'blacklistedCount': len(self._given_up()),
+                    'unreachableFrontiers': self._unreachable,
                     'visitedGoals': self._visited_goals,
                     'reason': self._reason,
                 },
@@ -360,6 +432,17 @@ def main(argv=None):
 
         def _tick(self):
             self._pose_from_tf()
+            if self._robot_pose is not None:
+                xy = self._robot_pose[:2]
+                if self._last_xy is not None:
+                    self._travel += math.hypot(xy[0] - self._last_xy[0], xy[1] - self._last_xy[1])
+                self._last_xy = xy
+                if self._blacklist and self._travel >= float(
+                        self.get_parameter('blacklist_expiry_travel_m').value):
+                    self.get_logger().info(
+                        f'drove {self._travel:.1f} m: retrying {len(self._blacklist)} given-up frontiers')
+                    self._blacklist = []
+                    self._travel = 0.0
             if not self._enabled:
                 self._publish_status()
                 return
@@ -369,44 +452,78 @@ def main(argv=None):
                 return
 
             info = self._map_msg.info
+            grid_args = (self._map_msg.data, info.width, info.height, info.resolution,
+                         info.origin.position.x, info.origin.position.y)
+            clearance = float(self.get_parameter('clearance_m').value)
             frontiers = find_frontiers(
-                self._map_msg.data,
-                info.width,
-                info.height,
-                info.resolution,
-                info.origin.position.x,
-                info.origin.position.y,
+                *grid_args,
                 min_cells=int(self.get_parameter('min_frontier_cells').value),
-                clearance_m=float(self.get_parameter('clearance_m').value),
+                clearance_m=clearance,
             )
             self._frontiers_count = len(frontiers)
+            rx, ry = self._robot_pose[0], self._robot_pose[1]
 
             if self._active_goal is not None:
+                d = math.hypot(self._active_goal['x'] - rx, self._active_goal['y'] - ry)
+                self._goal_best_dist = min(self._goal_best_dist, d)
                 timeout_s = float(self.get_parameter('goal_timeout_s').value)
                 if time.monotonic() - self._goal_sent_at > timeout_s:
-                    self._blacklist.append((self._active_goal['x'], self._active_goal['y']))
-                    self._cancel_active_goal()
-                    self._reason = '目标超时，切换下一个未探索边界'
+                    if timeout_action(self._goal_start_dist, self._goal_best_dist,
+                                      self._extensions) == 'extend':
+                        self.get_logger().info(
+                            f'goal timeout but {self._goal_start_dist - self._goal_best_dist:.2f} m '
+                            f'closer: extending ({self._extensions + 1})')
+                        self._extensions += 1
+                        self._goal_sent_at = time.monotonic()
+                        self._goal_start_dist = self._goal_best_dist
+                    else:
+                        self._give_up_frontier('timeout without progress')
+                        self._cancel_active_goal()
+                        self._reason = '目标超时，切换下一个未探索边界'
                 self._publish_status()
                 return
 
-            candidate = select_next_frontier(
-                frontiers,
-                self._robot_pose[0],
-                self._robot_pose[1],
-                self._blacklist,
-                blacklist_radius_m=float(self.get_parameter('blacklist_radius_m').value),
-            )
-            boxed = self._boxed_in_reason() if candidate is not None else None
+            # Best frontier that has a reachable goal point; skip the rest.
+            skipped = []
+            candidate = goal = None
+            for _ in range(len(frontiers)):
+                candidate = select_next_frontier(
+                    frontiers, rx, ry, self._given_up() + skipped,
+                    blacklist_radius_m=float(self.get_parameter('blacklist_radius_m').value),
+                )
+                if candidate is None:
+                    break
+                for search_m in (0.8, 1.5):
+                    goal = frontier_goal_point(*grid_args, candidate, (rx, ry),
+                                               clearance_m=clearance, search_m=search_m)
+                    if goal is not None:
+                        break
+                if goal is not None:
+                    break
+                skipped.append((candidate['x'], candidate['y']))
+                candidate = None
+            # frontiers with no reachable goal point (or all, when none is left to try)
+            self._unreachable = len(skipped) if candidate is not None else len(frontiers)
+
+            if candidate is None:
+                self._enabled = False
+                if not frontiers:
+                    self._state = 'COMPLETED'
+                    self._reason = '未发现剩余边界，自动扫图完成 (no frontiers left: map complete)'
+                else:
+                    # Not "complete": frontiers remain but none is reachable now.
+                    self._state = 'PAUSED'
+                    self._reason = (f'剩余 {len(frontiers)} 个边界暂时无法到达，已停止：可把机器人开近后'
+                                    f'重新开始，或直接保存地图 ({len(frontiers)} frontiers left, '
+                                    f'none reachable: drive closer and restart, or save the map)')
+                self.get_logger().info(self._reason)
+                self._publish_status()
+                return
+
+            boxed = self._boxed_in_reason()
             if boxed is not None:
                 self.get_logger().warn(boxed)
                 self._set_enabled(False, boxed)
-                return
-            if candidate is None:
-                self._enabled = False
-                self._state = 'COMPLETED'
-                self._reason = '未发现剩余可达边界，自动扫图完成'
-                self._publish_status()
                 return
 
             if not self._nav_client.wait_for_server(timeout_sec=0.2):
@@ -414,43 +531,60 @@ def main(argv=None):
                 self._publish_status()
                 return
 
+            gx, gy = goal
             goal_msg = NavigateToPose.Goal()
             pose = PoseStamped()
             pose.header.frame_id = 'map'
-            pose.pose.position.x = float(candidate['x'])
-            pose.pose.position.y = float(candidate['y'])
-            yaw = math.atan2(candidate['y'] - self._robot_pose[1], candidate['x'] - self._robot_pose[0])
+            pose.pose.position.x = gx
+            pose.pose.position.y = gy
+            # Arrive facing the frontier, so the lidar looks into the unknown.
+            yaw = math.atan2(candidate['y'] - gy, candidate['x'] - gx)
             pose.pose.orientation.z = math.sin(yaw / 2.0)
             pose.pose.orientation.w = math.cos(yaw / 2.0)
             goal_msg.pose = pose
 
-            self._active_goal = {'x': round(candidate['x'], 3), 'y': round(candidate['y'], 3)}
+            self._active_goal = {'x': round(gx, 3), 'y': round(gy, 3)}
+            self._active_frontier = (candidate['x'], candidate['y'])
             self._goal_sent_at = time.monotonic()
+            self._goal_start_dist = self._goal_best_dist = math.hypot(gx - rx, gy - ry)
+            self._extensions = 0
             self._state = 'EXPLORING'
-            self._reason = f'前往前沿点 ({self._active_goal["x"]}, {self._active_goal["y"]})'
+            self._reason = (f'前往前沿点 ({candidate["x"]:.2f}, {candidate["y"]:.2f})，'
+                            f'停在 ({gx:.2f}, {gy:.2f})')
+            self.get_logger().info(
+                f'frontier ({candidate["x"]:.2f}, {candidate["y"]:.2f}) size {candidate["size"]} '
+                f'-> goal ({gx:.2f}, {gy:.2f})')
             fut = self._nav_client.send_goal_async(goal_msg)
-            fut.add_done_callback(self._on_goal_response)
+            fut.add_done_callback(lambda f, tag=self._active_frontier: self._on_goal_response(f, tag))
             self._publish_status()
 
-        def _on_goal_response(self, future):
+        def _on_goal_response(self, future, tag):
             handle = future.result()
+            if tag != self._active_frontier:
+                return                    # a stale reply for a goal already replaced
             if not handle or not handle.accepted:
-                if self._active_goal:
-                    self._blacklist.append((self._active_goal['x'], self._active_goal['y']))
+                self._give_up_frontier('Nav2 rejected the goal')
                 self._active_goal = None
+                self._active_frontier = None
                 return
             self._goal_handle = handle
-            handle.get_result_async().add_done_callback(self._on_goal_result)
+            handle.get_result_async().add_done_callback(
+                lambda f, tag=tag: self._on_goal_result(f, tag))
 
-        def _on_goal_result(self, future):
-            res = future.result()
-            status = getattr(res, 'status', None)
+        def _on_goal_result(self, future, tag):
+            if tag != self._active_frontier:
+                return                    # cancelled by us and already replaced
+            status = getattr(future.result(), 'status', None)
             if status == 4:
                 self._visited_goals += 1
-            elif self._active_goal is not None:
-                self._blacklist.append((self._active_goal['x'], self._active_goal['y']))
+                # Reached: if the frontier is still there next tick it was not
+                # seen from here; skip it until the robot has moved on.
+                self._blacklist.append(self._active_frontier)
+            elif status != 5:             # 5 = cancelled by us (already handled)
+                self._give_up_frontier(f'Nav2 status {status}')
             self._goal_handle = None
             self._active_goal = None
+            self._active_frontier = None
             self._publish_status()
 
     rclpy.init(args=argv)
