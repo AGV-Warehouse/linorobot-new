@@ -367,8 +367,11 @@ collision_monitor:
         linear_max: 1.0
         theta_min: -2.0
         theta_max: 2.0
+      # reversing: the camera only sees ahead, and backing away from what it
+      # sees must stay possible (a parked robot is 5 cm from the wall). Same
+      # 3.5 cm band ahead of the front edge as creeping (rear: lidar).
       reversing:
-        points: "[[0.420, 0.000], [0.388, 0.161], [0.297, 0.297], [0.161, 0.388], [0.000, 0.420], [-0.161, 0.388], [-0.297, 0.297], [-0.388, 0.161], [-0.420, 0.000], [-0.388, -0.161], [-0.297, -0.297], [-0.161, -0.388], [-0.000, -0.420], [0.161, -0.388], [0.297, -0.297], [0.388, -0.161]]"
+        points: "[[0.31, 0.30], [0.31, -0.30], [-0.42, -0.30], [-0.42, 0.30]]"
         linear_min: -1.0
         linear_max: -0.005
         theta_min: -2.0
