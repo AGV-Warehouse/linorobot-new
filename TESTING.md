@@ -1461,3 +1461,18 @@ back -> forward, side -> shift away, the S4-like 4 cm overlap -> reverse out,
 open floor -> none); wall_park --selftest. Live prediction at S4 (no motion):
 "nose" wall, REVERSE 0.40 m, no shift, staging (-0.93, -0.29) -- matches the
 lidar (nothing within 0.6 m behind).
+
+## 55. Slowest approach speed 0.025 -> 0.04 m/s (both stacks)
+
+`fleet-dc52ebb3...` (19:05, 0.32 m rejoin approach to P-S4) failed with "Failed
+to make progress": no collision messages, the robot covered ~9 cm in 13 s
+(~0.007 m/s) while RPP commanded its floor of 0.025 m/s. 0.025 m/s = 0.42 rad/s
+at the wheel, below the firmware's full-friction-feedforward point
+(SPIN_FF_FULL_RADPS 0.5 rad/s): at that crawl the drivetrain's stiction wins and
+the PoseProgressChecker (0.1 m / 0.3 rad in 8 s) aborts. Raised
+`min_approach_linear_velocity` and `regulated_linear_scaling_min_speed` to 0.04
+(0.67 rad/s, full FF) in navigation.yaml and fleet_navigation.yaml;
+desired_linear_vel / the 0.05 m/s cap unchanged. Normal approaches now also stay
+out of the camera creep band (<= 0.035 m/s, parking creep only). Suggested by
+the server-side session. Pass: short approaches (< 0.6 m, all inside
+approach_velocity_scaling_dist) reach the node without "Failed to make progress".
