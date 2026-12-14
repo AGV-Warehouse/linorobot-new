@@ -40,6 +40,11 @@ def generate_launch_description():
         param_rewrites={
             'global_costmap.global_costmap.ros__parameters.static_layer.map_topic': '/map',
             'controller_server.ros__parameters.FollowPath.max_vel_x': '0.15',
+            # bt_navigator needs an ABSOLUTE path (navigation.yaml has the bare
+            # name; navigation.launch.py fills it in the same way).
+            'default_nav_to_pose_bt_xml': PathJoinSubstitution(
+                [FindPackageShare('linorobot2_navigation'), 'config',
+                 'navigate_to_pose_doorway_recovery.xml']),
         },
         convert_types=True,
     )

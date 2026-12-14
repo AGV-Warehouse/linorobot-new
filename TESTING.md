@@ -1523,3 +1523,9 @@ Pass criteria:
 4. Same call with `data: false`: back to fleet; the bridge starts blocked and the
    boot helper re-checks the pose (reconcile if it does not clear).
 5. Call while driving (teleop): success=false, "the robot is moving".
+6. In mapping mode `ros2 lifecycle get /bt_navigator` = active (mapping.launch.py
+   must pass the ABSOLUTE doorway-recovery BT path; with the bare name from
+   navigation.yaml bt_navigator fails and Nav2 bringup aborts).
+
+Verified 2026-12-14: fleet -> mapping -> fleet -> mapping, each switch about 2 s
+to the new unit active, about 50 s until Nav2 is fully active.
