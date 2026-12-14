@@ -130,9 +130,12 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
+      # 2.5 cm cells (= map_new): parking leaves 5 cm to the wall, and with 5 cm
+      # cells a wall cell could touch the footprint outline, so RPP reported
+      # "collision ahead" on the way to the parking staging pose.
+      resolution: 0.025
       footprint: '[[0.275, 0.275], [0.275, -0.275], [-0.275, -0.275], [-0.275, 0.275]]'
-      footprint_padding: 0.01
+      footprint_padding: 0.0
       plugins:
       - voxel_layer
       - inflation_layer
@@ -172,8 +175,8 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_footprint
       footprint: '[[0.275, 0.275], [0.275, -0.275], [-0.275, -0.275], [-0.275, 0.275]]'
-      footprint_padding: 0.01
-      resolution: 0.05
+      footprint_padding: 0.0
+      resolution: 0.025
       track_unknown_space: true
       plugins:
       - static_layer
