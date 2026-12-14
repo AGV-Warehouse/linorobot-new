@@ -1496,3 +1496,30 @@ branch unchanged:
   controller's "Control loop missed its desired rate" warnings and CPU.
 Checks: test_park 10/10, wall_park --selftest PASS with UNPARK_MIN. Still to do
 on the robot: a full park -> next order -> unpark run at S4 with these settings.
+
+## 57. Portal-driven switch between fleet and mapping (self-exploration)
+
+What changed: `agv_mode_manager.py` (started by robot.launch.py) offers
+`/agv/mapping_mode` (std_srvs/SetBool: true = mapping, false = fleet) and a
+latched `/agv/control_mode` JSON topic (`mode`: fleet | mapping_slam |
+switching | none). It switches by `sudo -n systemctl start agv-mapping|agv-fleet`;
+the new `agv-mapping.service` (agv-start.sh `mapping`: linorobot2_mapping
+mapping.launch.py, explorer paused) has `Conflicts=` with agv-fleet and
+agv-navigation. Refused while the robot moves, without fresh odom, or mid-switch.
+Without the sudo rule it refuses and names the rule needed.
+
+Prerequisite (once, as root): `sudo ./linorobot2_bringup/systemd/install.sh fleet`
+and a sudoers line `hjt-2 ALL=(root) NOPASSWD: /usr/bin/systemctl start agv-fleet,
+/usr/bin/systemctl start agv-mapping`.
+
+Pass criteria:
+1. `python3 linorobot2_bringup/scripts/agv_mode_manager.py --selftest` prints PASS.
+2. After a bringup restart, `ros2 topic echo /agv/control_mode --once` shows
+   `"mode": "fleet"`.
+3. Robot still: `ros2 service call /agv/mapping_mode std_srvs/srv/SetBool "{data: true}"`
+   answers success; control_mode goes switching -> mapping_slam within 90 s;
+   `systemctl is-active agv-fleet` = inactive; `/map` comes from slam_toolbox;
+   the explorer does NOT move until `/agv/explore/enable` is sent.
+4. Same call with `data: false`: back to fleet; the bridge starts blocked and the
+   boot helper re-checks the pose (reconcile if it does not clear).
+5. Call while driving (teleop): success=false, "the robot is moving".

@@ -12,7 +12,7 @@ install -m 644 99-rplidar.rules /etc/udev/rules.d/
 udevadm control --reload-rules && udevadm trigger --subsystem-match=tty
 
 install -m 644 agv-bringup.service agv-navigation.service agv-camera.service \
-  agv-fleet.service claude-remote.service /etc/systemd/system/
+  agv-fleet.service agv-mapping.service claude-remote.service /etc/systemd/system/
 install -d -m 755 /etc/agv
 if [ ! -f /etc/agv/fleet.env ]; then
   install -m 600 /dev/null /etc/agv/fleet.env
@@ -38,5 +38,6 @@ if [ "$MODE" = fleet ]; then
 else
   systemctl disable agv-fleet.service 2>/dev/null || true; systemctl enable agv-navigation.service
 fi
+echo "agv-mapping is installed but not enabled: agv_mode_manager.py starts it on request."
 echo "Installed; agv-$MODE starts at boot. Start now with:"
 echo "  sudo systemctl start agv-bringup agv-camera agv-$MODE claude-remote"

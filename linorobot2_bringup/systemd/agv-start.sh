@@ -98,6 +98,17 @@ case "$1" in
     exec ros2 launch linorobot2_fleet_bridge fleet.launch.py map:="$MAP" \
       bridge_config:="$CONFIG" start_hardware:=false
     ;;
+  mapping)
+    # SLAM + Nav2 + frontier explorer (paused) + map saver: linorobot2_mapping.
+    # Instead of agv-fleet / agv-navigation (Conflicts= in the unit); switched
+    # to/from by agv_mode_manager.py (/agv/mapping_mode). rosbridge stays in
+    # agv-bringup, so the portal keeps its connection across the switch.
+    source "$HOME/linorobot2_ws/install/setup.bash"
+    echo "agv-start: waiting for /odom/unfiltered"
+    until timeout 10 ros2 topic echo /odom/unfiltered --once >/dev/null 2>&1; do sleep 2; done
+    echo "agv-start: mapping (SLAM + explorer, paused) -- save with /agv/save_map"
+    exec ros2 launch linorobot2_mapping mapping.launch.py resolution:="${AGV_MAPPING_RESOLUTION:-0.025}"
+    ;;
   *)
-    echo "usage: $0 bringup|navigation|camera|fleet" >&2; exit 2 ;;
+    echo "usage: $0 bringup|navigation|camera|fleet|mapping" >&2; exit 2 ;;
 esac

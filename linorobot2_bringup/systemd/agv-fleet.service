@@ -4,7 +4,7 @@ After=agv-bringup.service
 Requires=agv-bringup.service
 PartOf=agv-bringup.service
 # Never two Nav2 stacks: starting one stops the other.
-Conflicts=agv-navigation.service
+Conflicts=agv-navigation.service agv-mapping.service
 
 [Service]
 User=hjt-2

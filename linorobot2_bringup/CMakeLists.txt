@@ -15,7 +15,7 @@ install(
 
 # Launched as a ROS executable (Node(package=..., executable=...)).
 install(
-  PROGRAMS scripts/object_detector.py
+  PROGRAMS scripts/object_detector.py scripts/agv_mode_manager.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

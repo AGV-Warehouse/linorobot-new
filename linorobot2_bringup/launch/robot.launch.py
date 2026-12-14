@@ -350,6 +350,14 @@ def generate_launch_description():
                 'call_services_in_new_thread': True,
             }],
         ),
+        # Fleet <-> mapping mode switch for the portal (/agv/mapping_mode,
+        # latched /agv/control_mode). Lives here so it survives the switch.
+        Node(
+            package='linorobot2_bringup',
+            executable='agv_mode_manager.py',
+            name='agv_mode_manager',
+            output='screen',
+        ),
         Node(
             condition=IfCondition(LaunchConfiguration('rosbridge')),
             package='rosapi',

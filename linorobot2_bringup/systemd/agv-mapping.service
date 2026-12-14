@@ -1,0 +1,17 @@
+[Unit]
+Description=AGV mapping mode: SLAM + Nav2 + frontier explorer + map saver (instead of agv-fleet)
+After=agv-bringup.service
+Requires=agv-bringup.service
+PartOf=agv-bringup.service
+# One stack at a time: starting mapping stops fleet / navigation and vice versa.
+Conflicts=agv-fleet.service agv-navigation.service
+
+[Service]
+User=hjt-2
+ExecStart=/home/hjt-2/linorobot2_ws/src/linorobot-new/linorobot2_bringup/systemd/agv-start.sh mapping
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+# Not enabled at boot: started on request by agv_mode_manager.py.
