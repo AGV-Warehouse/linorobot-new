@@ -162,6 +162,8 @@ def main(argv=None):
     from nav_msgs.msg import OccupancyGrid
     from std_msgs.msg import Bool, String
     from std_srvs.srv import SetBool
+    from rclpy.time import Time
+    from tf2_ros import Buffer, TransformListener
 
     class FrontierExplorerNode(Node):
         def __init__(self):
@@ -178,6 +180,13 @@ def main(argv=None):
             self._map_msg = None
             self._robot_pose = None
             self._slam_pose_time = 0.0
+            # Pose from TF map -> base_frame first: slam_toolbox publishes /pose
+            # only when it adds a scan (after minimum_travel_distance), so a
+            # parked robot never gets one and exploration could never start.
+            self.declare_parameter('base_frame', 'base_footprint')
+            self._base_frame = str(self.get_parameter('base_frame').value)
+            self._tf_buffer = Buffer()
+            self._tf_listener = TransformListener(self._tf_buffer, self)
             self._blacklist = []
             self._active_goal = None
             self._goal_handle = None
@@ -267,7 +276,17 @@ def main(argv=None):
             )
             self._status_pub.publish(msg)
 
+        def _pose_from_tf(self):
+            try:
+                t = self._tf_buffer.lookup_transform('map', self._base_frame, Time())
+            except Exception:  # not available yet: keep the /pose fallback
+                return
+            q, p = t.transform.rotation, t.transform.translation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            self._robot_pose = (p.x, p.y, yaw)
+
         def _tick(self):
+            self._pose_from_tf()
             if not self._enabled:
                 self._publish_status()
                 return
