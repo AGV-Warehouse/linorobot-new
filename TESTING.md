@@ -1602,3 +1602,25 @@ angular.z ~0.25) until roughly aligned, then drives; no `CameraStop` halt and
 no forward arc toward the furniture. Regression: straight routes and edges
 whose heading is within 20 deg start driving without a pause; a 90+ deg start
 still turns in place as before.
+
+### 57/56 field log 2026-12-15 ~01:50-01:58 (robot run, other session)
+
+- **Cart parking PASSED (first real run, cart C1).** One-node order at C1-in
+  (robot already on it): CART_FOUND 4 legs, 20.5 cm off the axis -> one
+  CART_REALIGN (backoff) -> CART_GATE_PASSED at 0.3 cm / 1.1 deg ->
+  CART_PARKED 0.27 cm along, 0.18 cm sideways, 1.2 deg, 2 (far) legs.
+  Next order: CART_EXIT_STARTED -> CART_EXITED 0.999 m straight back.
+  openTCS sent actionParameters cartX, cartY, cartWidth 0.80, cartLength
+  0.70, cartTheta (strings); the bridge logs but does not use them yet
+  (geometry from ~/agv01.yaml: 0.635 m square measured by lidar -- note the
+  0.80 x 0.70 sent by openTCS does NOT match the legs).
+- **OPEN: wall parking at P-S4 failed** ("parking creep did not reach the
+  spot in time (blocked by the collision monitor?)"). Staged fine, crept
+  0.32 of 0.45 m, then FootprintApproach ("Robot to approach ... 0.5 s")
+  held it 13 cm short for ~35 s until the creep deadline. Lidar afterwards:
+  returns 0-7 mm in front of the LEFT FRONT corner (y +0.265) -- something
+  real at S4 is ~13 cm closer than map_new says (map_new is stale there,
+  couch moved; see 56). Robot left at map (-0.838, 0.094, 139 deg), order
+  cancelled, portal shows ERROR/fault. Fix candidates: re-map S4 (or the
+  whole area), or move P-S4 out ~15 cm; check what is at the left front
+  corner before the next run. Clear the fault + reconcile before new orders.
