@@ -1513,8 +1513,10 @@ centre. Geometry in `linorobot2_fleet_bridge/include/linorobot2_fleet_bridge/car
   masked scan the collision monitor uses), cart pose kept in `odom` (AMCL
   jumps cannot move the goal), nose-first creep at 0.03 m/s steering onto the
   cart axis.
-- Entry gate when the nose reaches the near legs: |lateral| <= 1.5 cm and
-  |heading| <= ~3 deg, else it backs out to staging and retries (2x), then
+- Entry gate when the nose reaches the near legs: the widest body point
+  (centre offset + front-corner swing from the heading error) <= 1.5 cm off
+  and |heading| <= ~3 deg (gating the centre alone let 1.5 cm + 2.9 deg put
+  the corner 2.9 cm out, past the real cart's 2.5 cm gap), else it backs out to staging and retries (2x), then
   refuses with the numbers. Past the gate turning is capped at 0.04 rad/s.
 - Final stop is placed from the FAR legs (near legs are behind the lidar's
   blind line, x < -0.10 m, once inside); must land within 2 cm of centre.

@@ -272,7 +272,7 @@ inline CartClearance cart_clearance(const std::vector<Pt>& points, const Pose* c
 // ---- Creep controller (one step). Robot and cart in the same frame.
 struct CartCreepParams {
   double speed=0.03;         // m/s (forward in, reverse out)
-  double lateral_tol=0.015;  // entry gate: |lateral| at the leg line
+  double lateral_tol=0.015;  // entry gate: widest body point's sideways offset at the leg line
   double yaw_tol=0.05;       // entry gate: |heading error| (rad, ~3 deg)
   double turn_outside=0.20;  // max |w| before the gate (rad/s)
   double turn_inside=0.04;   // max |w| past the gate: corners must not swing into a leg
@@ -288,6 +288,15 @@ inline CartPose2 robot_in_cart(Pose robot, Pose cart) {
 // the entry gate. Negative = before the cart centre.
 inline double cart_gate_along(const CartParams& k, double margin=0.03) {
   return -(k.depth/2+k.leg/2+k.half_length+margin);
+}
+// How far the robot's widest point sticks out sideways past where a perfectly
+// centred, straight robot would be: the centre offset PLUS the swing of the
+// front corners from the heading error. This, not the centre offset alone,
+// must fit in the gap beside the body (0.635 m cart: 2.5 cm a side; 1.5 cm
+// sideways at 2.9 deg is 2.9 cm at the corner -- a leg strike).
+inline double cart_corner_offset(const CartPose2& r, const CartParams& k) {
+  const double s=std::abs(std::sin(r.yaw_err)), c=std::cos(r.yaw_err);
+  return std::abs(r.lateral)+k.half_length*s+k.half_width*(1-c);
 }
 struct CartCmd {
   double v=0, w=0;
@@ -305,7 +314,7 @@ inline CartCmd cart_creep(Pose robot, Pose cart, double goal_along, int dir, boo
   const double remaining=dir>0?goal_along-r.along:r.along-goal_along;
   if(remaining<=c.stop_tol) {cmd.done=true;return cmd;}
   if(check_gate && !inside && r.along>=cart_gate_along(k) &&
-     (std::abs(r.lateral)>c.lateral_tol || std::abs(r.yaw_err)>c.yaw_tol)) {cmd.misaligned=true;return cmd;}
+     (cart_corner_offset(r,k)>c.lateral_tol || std::abs(r.yaw_err)>c.yaw_tol)) {cmd.misaligned=true;return cmd;}
   // Short lookahead: from 5 cm / 7 deg off at a 1 m staging pose the robot must
   // be within lateral_tol by the gate, only ~0.35 m later (unit test).
   const double look=std::clamp(remaining,0.10,0.15);

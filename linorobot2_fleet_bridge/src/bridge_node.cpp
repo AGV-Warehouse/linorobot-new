@@ -71,7 +71,7 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
     if(!std::isfinite(cart_.depth+cart_.width+cart_.leg+cart_entry_distance_+cart_creep_.lateral_tol+cart_creep_.yaw_tol+
                       cart_creep_.speed+cart_center_tol_+cart_check_distance_+cart_min_side_gap_+cart_front_stop_) ||
        cart_.leg<=0 || cart_.depth<=cart_.leg || gap<=2*cart_min_side_gap_ || cart_creep_.lateral_tol<=0 ||
-       cart_creep_.lateral_tol>=gap/2 || cart_creep_.yaw_tol<=0 || cart_creep_.speed<=0 || cart_creep_.speed>0.05 ||
+       cart_creep_.lateral_tol>gap/2-cart_min_side_gap_ || cart_creep_.yaw_tol<=0 || cart_creep_.speed<=0 || cart_creep_.speed>0.05 ||
        cart_center_tol_<=0 || cart_retries_max_<0 || cart_min_side_gap_<=0 || cart_front_stop_<=0 ||
        cart_entry_distance_<-cart_gate_along(cart_)+0.2)
       throw std::invalid_argument("Invalid cart parameters (does the robot fit between the legs? entry distance past the gate?)");
