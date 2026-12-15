@@ -127,6 +127,10 @@ TEST(Cart, CreepRefusesTheGateWhenNotLinedUp) {
   EXPECT_TRUE(off.misaligned);EXPECT_EQ(off.v,0);
   // 5 deg off -> refuse.
   EXPECT_TRUE(cart_creep({gate+0.01,0,0.09},cart,0,1,true,false,k,c).misaligned);
+  // 1.2 cm off AND 2 deg: the centre alone would pass, but the front corner
+  // is 1.2 + 0.96 = 2.2 cm out -> refuse (would leave < 1 cm to a leg).
+  EXPECT_TRUE(cart_creep({gate+0.01,0.012,0.035},cart,0,1,true,false,k,c).misaligned);
+  EXPECT_FALSE(cart_creep({gate+0.01,0.004,0.035},cart,0,1,true,false,k,c).misaligned);
   // Before the gate, an offset is steered out, not refused.
   auto early=cart_creep({-1.0,0.04,0},cart,0,1,true,false,k,c);
   EXPECT_FALSE(early.misaligned);EXPECT_LT(early.w,0);   // left of the line -> turn right
@@ -181,4 +185,26 @@ TEST(Cart, WideSearchFindsATurnedCartBesideTheRobot) {
   EXPECT_NEAR(fix.pose.x,-0.13,0.01);EXPECT_NEAR(fix.pose.y,-1.15,0.01);
   // The normal 20 deg gate refuses it from a heading 21 deg off.
   EXPECT_FALSE(detect(scan(cart_legs(cart,k),0.0175),{-0.13,-1.15,-PI/2},k).ok);
+}
+
+TEST(Cart, MeasuredCartNeverLeavesLessThanTheGuardGapBesideTheBody) {
+  // The real cart (0.635 m, 3.5 cm legs: 2.5 cm a side). From any staging
+  // error Nav2 may leave (<= 0.16 m, <= 9 deg), with back-off retries, the
+  // body must stay >= cart_min_side_gap_m (8 mm) from the legs' inner faces.
+  CartParams k;k.depth=k.width=0.635;k.leg=0.035;CartCreepParams c;
+  const double face=k.width/2-k.leg/2;
+  for(double lat:{-0.16,-0.10,-0.06,-0.02,0.0,0.03,0.08,0.12,0.16}) for(double yaw:{-0.15,-0.05,0.0,0.08,0.15}) {
+    Pose r{-1.0,lat,yaw};bool inside=false,back=false,done=false;int tries=0;double gap=1;
+    for(int i=0;i<20000 && !done;++i) {
+      auto cmd=back?cart_creep(r,{0,0,0},-1.0,-1,false,false,k,c):cart_creep(r,{0,0,0},0,1,true,inside,k,c);
+      if(!back && cmd.misaligned) {ASSERT_LE(++tries,2)<<"refused from "<<lat<<","<<yaw;back=true;continue;}
+      if(cmd.done) {if(back) {back=false;continue;} done=true;break;}
+      if(!back && !inside && r.x>=cart_gate_along(k)) inside=true;
+      r.yaw+=cmd.w*0.05;r.x+=cmd.v*0.05*std::cos(r.yaw);r.y+=cmd.v*0.05*std::sin(r.yaw);
+      if(inside) gap=std::min(gap,face-(std::abs(r.y)+0.275*std::cos(r.yaw)+0.275*std::abs(std::sin(r.yaw))));
+    }
+    ASSERT_TRUE(done)<<"from "<<lat<<","<<yaw;
+    EXPECT_GE(gap,0.008)<<"from "<<lat<<","<<yaw;
+    EXPECT_NEAR(r.y,0,0.01);
+  }
 }

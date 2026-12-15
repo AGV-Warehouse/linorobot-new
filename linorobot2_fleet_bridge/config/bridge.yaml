@@ -45,7 +45,8 @@ linorobot2_fleet_bridge:
     cart_width_m: 0.635         # leg centre spacing across it (the gap the robot passes through)
     cart_leg_m: 0.035           # leg width the lidar sees
     cart_entry_distance_m: 1.0  # staging pose: this far in front of the cart centre
-    cart_lateral_tol_m: 0.015   # entry gate at the legs: max sideways offset ...
+    cart_lateral_tol_m: 0.015   # entry gate at the legs: max sideways offset of the widest body point
+                                # (centre offset + corner swing from heading); <= gap a side - cart_min_side_gap_m
     cart_yaw_tol_rad: 0.05      # ... and heading error (~3 deg); else back off and retry
     cart_retries: 2
     cart_center_tol_m: 0.02     # final stop must be this close to the centre
