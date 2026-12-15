@@ -788,8 +788,11 @@ void BridgeNode::start_cart(const Json& node,const std::string& action_id) {
   const auto at=node_pose(node);
   cart_expected_=pose_compose(at,{cart_entry_distance_,0,0});
   cart_holds_last_node_=true;
+  Json params=Json::array();
+  for(const auto& a:node.value("actions",Json::array()))
+    if(a.value("actionId",std::string(""))==action_id) params=a.value("actionParameters",Json::array());
   log_event("execution","CART_PLANNED",{{"nodeId",id},{"node",{at.x,at.y,at.yaw}},
-    {"expectedCart",{cart_expected_.x,cart_expected_.y,cart_expected_.yaw}}});
+    {"expectedCart",{cart_expected_.x,cart_expected_.y,cart_expected_.yaw}},{"actionParameters",params}});
   // Corridor: from here through the cart centre (and back out for retries).
   guard_->authorize(pose_compose(at,{-0.3,0,0}),pose_compose(cart_expected_,{0.3,0,0}),rejoin_corridor_);
   if(charging_requested_) request_charging(false);
