@@ -79,3 +79,18 @@ TEST(NodeActions, ParkUnderCartOnlyOnTheLastNodeWithAHeading) {
   auto ok=station_order("o1","parkUnderCart");ok["nodes"][1]["nodePosition"]["theta"]=0.0;
   EXPECT_NO_THROW(b.accept(ok,"map"));
 }
+TEST(NodeActions, ParkUnderCartOnAOneNodeOrder) {
+  // openTCS, robot already standing on the entry point (C1-in): a single node
+  // that is both first and last, the action (with cart parameters) on it.
+  Journal j(":memory:");OrderBook b(j);b.cancel();
+  auto o=Json::parse(R"({"orderId":"o1","orderUpdateId":0,"nodes":[
+    {"nodeId":"C1-in","sequenceId":0,"released":true,"nodePosition":{"x":0.748,"y":-0.436,"theta":-2.356,"mapId":"map"},
+     "actions":[{"actionId":"a1","actionType":"parkUnderCart","blockingType":"HARD","actionParameters":[
+       {"key":"cartDepth","value":0.635},{"key":"cartWidth","value":0.635},{"key":"legWidth","value":"0.035"}]}]}],
+    "edges":[]})");
+  EXPECT_NO_THROW(b.accept(o,"map"));
+  ASSERT_EQ(b.actions.size(),1u);EXPECT_EQ(b.actions[0]["actionStatus"],"WAITING");
+  b.complete();                                  // standing on it -> reached
+  const auto pending=b.pending_node_actions();
+  ASSERT_EQ(pending.size(),1u);EXPECT_EQ(pending[0]["actionType"],"parkUnderCart");
+}
