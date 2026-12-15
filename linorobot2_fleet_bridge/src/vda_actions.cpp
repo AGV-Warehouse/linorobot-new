@@ -52,9 +52,9 @@ void OrderBook::accept(const Json& incoming,const std::string& map_id) {
     if(sequence(node.at("sequenceId"))!=sequence(nodes.front().at("sequenceId"))+2*i) fail("Nonconsecutive sequence");
     validate_node_actions(node.value("actions",Json::array()));
     for(const auto& a:node.value("actions",Json::array())) if(a.at("actionType")=="parkUnderCart") {
-      // The cart centre is reached by docking, which needs a lead-in edge and the entry heading.
-      if(i==0 || i+1!=nodes.size()) fail("parkUnderCart is only allowed on the order's last node (not the first)");
-      if(!pos.contains("theta")) fail("parkUnderCart node needs theta (the entry heading)");
+      // The node is where the robot stops IN FRONT of the cart, facing it (theta).
+      if(i+1!=nodes.size()) fail("parkUnderCart is only allowed on the order's last node");
+      if(!pos.contains("theta")) fail("parkUnderCart node needs theta (facing the cart)");
     }
     if(pos.at("mapId")!=map_id) fail("Wrong map");
     for(const auto* axis:{"x","y"}) if(!std::isfinite(pos.at(axis).get<double>())) fail("Nonfinite position");

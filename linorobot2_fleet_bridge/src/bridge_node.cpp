@@ -147,7 +147,7 @@ BridgeNode::BridgeNode():Node("linorobot2_fleet_bridge"),tf_(get_clock()),listen
     response->success=commissioned_ && connected_ && transport_->connected() && localize_action_.is_null() &&
       robot_.ready(max_age_) && robot_.stopped() && !motion_busy();
     if(response->success) {
-      creep_active_=creep_arrived_=creep_leaving_=unparked_ready_=false;unpark_order_id_.clear();cart_halt();
+      creep_active_=creep_arrived_=creep_leaving_=unparked_ready_=false;unpark_order_id_.clear();cart_halt();cart_holds_last_node_=false;cart_action_id_.clear();
       const auto pending=book_->actions;
       fail_node_actions("Locally reconciled");
       for(const auto& a:pending) if(a.at("actionStatus")=="RUNNING") action_state(a.at("actionId"),a.at("actionType"),"FAILED","Locally reconciled");
@@ -502,7 +502,6 @@ void BridgeNode::tick() {
                 (navigation_timeout_+length/std::max(edge_speed_,1e-3))*1000));
             })) {guard_->revoke();stop_fault("NAV2_NOT_READY");}
         }
-        else if(book_->index+1==book_->order.at("nodes").size() && start_cart(target,start)) {unparked_ready_=false;}  // docking under a cart
         else if(book_->index+1==book_->order.at("nodes").size() && start_park(target,start,pose)) {unparked_ready_=false;}  // parking handles it
         else {
         // Left a spot and this edge ends the order: plan from here and gate on a
@@ -558,6 +557,8 @@ void BridgeNode::publish_gated(const geometry_msgs::msg::Twist& request) {
 bool BridgeNode::start_park(const Json& node,Pose start,Pose target) {
   // Returns false when the node is not a parking spot (drive there normally).
   if(!park_enable_ || map_grid_.empty()) return false;
+  for(const auto& a:node.value("actions",Json::array()))   // in front of a cart: drive there normally, then dock
+    if(a.value("actionType",std::string(""))=="parkUnderCart") return false;
   const auto plan=plan_park(map_grid_,target,park_);
   if(plan.mode==ParkMode::None) return false;
   const auto id=node.value("nodeId",std::string(""));
@@ -711,7 +712,7 @@ void BridgeNode::start_approach(const Json& node,double distance) {
 // ---- Parking under a cart (cart.hpp) -------------------------------------
 namespace {
 const char* cart_phase_name(int p) {
-  static const char* names[]={"idle","staging","acquire","enter","backoff","settle","exit"};
+  static const char* names[]={"idle","acquire","enter","backoff","settle","exit"};
   return names[p];
 }
 Pose transform_pose(const geometry_msgs::msg::TransformStamped& t) {
@@ -780,43 +781,26 @@ CartFix BridgeNode::cart_detect(const CartView& view, Pose expected_base, double
   if(gate_yaw>0) k.gate_yaw=gate_yaw;
   return fit_cart(leg_candidates(view.points,view.sensor,k),expected_base,k,&view.points,view.sensor);
 }
-bool BridgeNode::start_cart(const Json& node,Pose start) {
-  // Returns false when the node has no parkUnderCart action (drive there normally).
-  const auto actions=node.value("actions",Json::array());
-  if(std::none_of(actions.begin(),actions.end(),[](const Json& a){return a.value("actionType",std::string(""))=="parkUnderCart";})) return false;
+void BridgeNode::start_cart(const Json& node,const std::string& action_id) {
+  // The robot has reached (and stopped on) the node in front of the cart.
   const auto id=node.value("nodeId",std::string(""));
-  if(!cart_motion_enable_) {
-    block_navigation("parking under the cart at "+id+": cart_motion_enable is false (detection-only commissioning, see TESTING.md)");
-    return true;
-  }
-  cart_node_=id;cart_node_pose_=node_pose(node);cart_retries_=0;cart_have_=false;cart_inside_=false;
-  const auto& c=cart_node_pose_;
-  const Pose staging{c.x-cart_entry_distance_*std::cos(c.yaw),c.y-cart_entry_distance_*std::sin(c.yaw),c.yaw};
-  log_event("execution","CART_PLANNED",{{"nodeId",id},{"cart",{c.x,c.y,c.yaw}},{"staging",{staging.x,staging.y,staging.yaw}}});
-  cart_set_phase(CartPhase::Staging);
-  // Leg 1: normal navigation to the staging pose, in front of the cart, facing in.
-  guard_->authorize(start,staging);
+  cart_node_=id;cart_action_id_=action_id;cart_retries_=0;cart_have_=false;cart_inside_=false;
+  const auto at=node_pose(node);
+  cart_expected_=pose_compose(at,{cart_entry_distance_,0,0});
+  cart_holds_last_node_=true;
+  log_event("execution","CART_PLANNED",{{"nodeId",id},{"node",{at.x,at.y,at.yaw}},
+    {"expectedCart",{cart_expected_.x,cart_expected_.y,cart_expected_.yaw}}});
+  // Corridor: from here through the cart centre (and back out for retries).
+  guard_->authorize(pose_compose(at,{-0.3,0,0}),pose_compose(cart_expected_,{0.3,0,0}),rejoin_corridor_);
   if(charging_requested_) request_charging(false);
-  navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(navigation_timeout_*1000));
-  if(!nav_->start(staging,[this,id,staging](bool ok){
-      if(cart_phase_!=CartPhase::Staging) return;
-      const double yaw_error=std::atan2(std::sin(staging.yaw-robot_.pose.yaw),std::cos(staging.yaw-robot_.pose.yaw));
-      const double off=std::hypot(staging.x-robot_.pose.x,staging.y-robot_.pose.y);
-      if(ok && robot_.ready(max_age_) && off<=tolerance_ && std::abs(yaw_error)<0.15) {
-        // Leg 2: docking. Corridor: staging -> cart centre (and back out for retries).
-        guard_->authorize(staging,cart_node_pose_,rejoin_corridor_);
-        cart_deadline_=RobotState::Clock::now()+std::chrono::seconds(6);
-        cart_set_phase(CartPhase::Acquire);
-      } else {
-        cart_halt();
-        block_navigation("parking under the cart at "+id+": "+(nav_->failure().empty()?
-          fmt("did not reach the staging pose (%.3f m, %.3f rad off)",off,std::abs(yaw_error)):nav_->failure()));
-      }
-    },rejoin_corridor_,[this](double length){
-      navigation_deadline_=RobotState::Clock::now()+std::chrono::milliseconds(static_cast<int>(
-        (navigation_timeout_+length/std::max(edge_speed_,1e-3))*1000));
-    })) {guard_->revoke();cart_halt();stop_fault("NAV2_NOT_READY");}
-  return true;
+  cart_deadline_=RobotState::Clock::now()+std::chrono::seconds(6);
+  cart_set_phase(CartPhase::Acquire);
+}
+void BridgeNode::cart_finish_action(const std::string& status,const std::string& reason) {
+  if(cart_action_id_.empty()) return;
+  for(const auto& a:book_->actions) if(a.at("actionId")==cart_action_id_ && !terminal_status(a.at("actionStatus")))
+    {action_state(cart_action_id_,"parkUnderCart",status,reason,false);break;}
+  cart_action_id_.clear();
 }
 bool BridgeNode::maybe_exit_cart(const Json& next_node) {
   // At the start of an order: is the robot standing under a cart (its centre
@@ -842,14 +826,23 @@ bool BridgeNode::maybe_exit_cart(const Json& next_node) {
 }
 void BridgeNode::step_cart() {
   const auto clock=RobotState::Clock::now();
-  const auto target=book_->next();
-  if(target.is_null() || target.value("nodeId",std::string(""))!=cart_node_) {cart_halt();guard_->revoke();return;}  // order changed / cancelled
+  if(cart_phase_==CartPhase::Exit) {   // leaving: belongs to the order's next node
+    const auto target=book_->next();
+    if(target.is_null() || target.value("nodeId",std::string(""))!=cart_node_) {cart_halt();guard_->revoke();return;}
+  } else {                             // docking: belongs to the running parkUnderCart action
+    bool running=false;
+    for(const auto& a:book_->actions) if(a.at("actionId")==cart_action_id_ && a.at("actionStatus")=="RUNNING") running=true;
+    if(!running) {cart_halt();guard_->revoke();return;}   // cancelled / reconciled
+  }
   auto fail=[&](const std::string& why){
-    const auto prefix=cart_phase_==CartPhase::Exit?std::string("leaving the cart: "):"parking under the cart at "+cart_node_+": ";
-    cart_drive(0,0);cart_halt();guard_->revoke();block_navigation(prefix+why);
+    const bool exiting=cart_phase_==CartPhase::Exit;
+    const auto text=(exiting?std::string("leaving the cart: "):"parking under the cart at "+cart_node_+": ")+why;
+    cart_drive(0,0);cart_halt();guard_->revoke();
+    if(!exiting) cart_finish_action("FAILED",why);
+    block_navigation(text);
   };
   if(clock>cart_deadline_) {
-    fail(cart_phase_==CartPhase::Acquire?"cart not found within 6 s of reaching the staging pose":"did not finish in time");return;
+    fail(cart_phase_==CartPhase::Acquire?"no cart found ahead of the node within 6 s (cart_check shows what the lidar sees)":"did not finish in time");return;
   }
   CartView view;
   if(!cart_view(view)) {fail(view.reason);return;}
@@ -859,7 +852,7 @@ void BridgeNode::step_cart() {
     cart_scan_used_=scan_seq_;
     Pose expected;double gx=-1, gy=-1;
     if(cart_have_) {expected=pose_relative(view.odom_base,cart_odom_);gx=0.08;gy=0.15;}
-    else expected=pose_relative(robot_.pose,cart_node_pose_);   // where the order says the cart is
+    else expected=pose_relative(robot_.pose,cart_expected_);    // ~entry distance ahead of the node
     const auto fix=cart_detect(view,expected,gx,gy);
     if(fix.ok) {
       const auto measured=pose_compose(view.odom_base,fix.pose);
@@ -905,8 +898,8 @@ void BridgeNode::step_cart() {
     // Let Nav2's smoother/collision monitor go quiet before driving cmd_vel directly.
     if(std::chrono::duration<double>(clock-cart_phase_at_).count()<1.5 || !robot_.stopped()) return;
     if(!cart_have_ || cart_fix_legs_<3) return;   // first lock wants 3+ legs (all 4 are in view from staging)
-    const auto found=pose_relative(cart_node_pose_,pose_compose(robot_.pose,pose_relative(view.odom_base,cart_odom_)));
-    log_event("execution","CART_FOUND",{{"nodeId",cart_node_},{"legs",cart_fix_legs_},{"offsetFromNode",{found.x,found.y,found.yaw}},
+    const auto found=pose_relative(cart_expected_,pose_compose(robot_.pose,pose_relative(view.odom_base,cart_odom_)));
+    log_event("execution","CART_FOUND",{{"nodeId",cart_node_},{"legs",cart_fix_legs_},{"offsetFromExpected",{found.x,found.y,found.yaw}},
       {"lateral",r.lateral},{"yawErr",r.yaw_err},{"along",r.along}});
     cart_inside_=false;
     cart_deadline_=clock+std::chrono::milliseconds(static_cast<int>(((cart_entry_distance_+0.5)/cart_creep_.speed*(cart_retries_max_+1)*2.5+30)*1000));
@@ -952,7 +945,8 @@ void BridgeNode::step_cart() {
       fail(fmt("stopped %.1f cm along / %.1f cm sideways off the cart centre (limit %.1f cm)",r.along*100,r.lateral*100,cart_center_tol_*100));
       return;
     }
-    cart_halt();guard_->revoke();book_->complete();
+    cart_halt();guard_->revoke();
+    cart_finish_action("FINISHED",fmt("Parked under the cart: %.1f cm along, %.1f cm sideways off centre",r.along*100,r.lateral*100));
     return;
   }
   case CartPhase::Exit: {
@@ -963,7 +957,7 @@ void BridgeNode::step_cart() {
       cart_drive(0,0);
       if(!robot_.stopped()) return;
       log_event("execution","CART_EXITED",{{"along",r.along},{"lateral",r.lateral}});
-      cart_halt();guard_->revoke();unparked_ready_=true;
+      cart_halt();guard_->revoke();unparked_ready_=true;cart_holds_last_node_=false;
       return;
     }
     cart_drive(cmd.v,cmd.w);
@@ -1002,14 +996,15 @@ std::string BridgeNode::cart_check_report() {
     double entry=fix.pose.yaw;
     for(int i=1;i<4;++i) if(std::abs(cart_detail::wrap(fix.pose.yaw+i*step-bearing))<std::abs(cart_detail::wrap(entry-bearing)))
       entry=cart_detail::wrap(fix.pose.yaw+i*step);
-    const auto in_map=pose_compose(robot_.pose,{fix.pose.x,fix.pose.y,entry});
+    const auto centre=pose_compose(robot_.pose,{fix.pose.x,fix.pose.y,entry});
+    const auto in_map=pose_compose(centre,{-cart_entry_distance_,0,0});   // where the parkUnderCart node goes
     log_event("execution","CART_CHECK",{{"ok",true},{"nearby",true},{"legs",fix.legs},{"rmsM",fix.rms},
       {"cart",{fix.pose.x,fix.pose.y,fix.pose.yaw}},{"map",{in_map.x,in_map.y,in_map.yaw}}});
     return std::string("CART NEARBY")+fmt(": centre %.2f m ahead, %.2f m left (%.2f m away); %.0f legs, fit rms %.1f mm. ",
         fix.pose.x,fix.pose.y,std::hypot(fix.pose.x,fix.pose.y),fix.legs,fix.rms*1000)+
-      fmt("Fleet node for it: map x %.3f, y %.3f, theta %.3f rad (%.0f deg) = entering from the robot's side; ",
+      fmt("Node to dock from (parkUnderCart goes there): map x %.3f, y %.3f, theta %.3f rad (%.0f deg), ",
           in_map.x,in_map.y,in_map.yaw,in_map.yaw*57.2958)+
-      fmt("staging %.2f m before the centre. Other entry headings: theta +-90/180 deg. ",cart_entry_distance_)+side+". Nothing moved.";
+      fmt("%.2f m in front of the cart centre (map %.3f, %.3f), entering from the robot's side. ",cart_entry_distance_,centre.x,centre.y)+side+". Nothing moved.";
   }
   const auto r=robot_in_cart({0,0,0},fix.pose);
   const bool aligned=std::abs(r.lateral)<=cart_creep_.lateral_tol && std::abs(r.yaw_err)<=cart_creep_.yaw_tol;
@@ -1037,8 +1032,18 @@ bool BridgeNode::run_node_actions() {
   const auto kind=action_kind(type);
   const auto clock=RobotState::Clock::now();
   const bool charger=kind==ActionKind::StartCharging || kind==ActionKind::StopCharging;
-  if(kind==ActionKind::ParkUnderCart) {  // the docking itself was the action: the node is only reached once under the cart
-    action_state(id,type,"FINISHED","Parked under the cart",false);return true;
+  if(kind==ActionKind::ParkUnderCart) {
+    // Reached the node in front of the cart: the action IS the docking. It
+    // runs (no 10 s deadline) until step_cart finishes or fails it.
+    if(status=="WAITING") {
+      if(!cart_motion_enable_) {action_state(id,type,"FAILED","cart_motion_enable is false (detection-only commissioning)",false);return true;}
+      if(!robot_.ready(max_age_) || !robot_.stopped()) return true;  // wait until stopped on the node
+      action_state(id,type,"RUNNING","Docking under the cart",false);
+      start_cart(book_->order.at("nodes")[book_->index-1],id);
+    } else if(!cart_moving() || cart_action_id_!=id) {
+      action_state(id,type,"FAILED","Docking interrupted (bridge restart?): reconcile",false);
+    }
+    return true;
   }
   if(status=="WAITING") {
     if(charger) {request_charging(kind==ActionKind::StartCharging);
@@ -1081,7 +1086,7 @@ void BridgeNode::request_charging(bool on) {
   log_event("execution",on?"CHARGING_REQUESTED":"CHARGING_RELEASED");
 }
 void BridgeNode::publish_state() {
-  const bool report=report_last_node(book_->active(),book_->last_node_pose_known,book_->last_node_pose,
+  const bool report=cart_holds_last_node_ || report_last_node(book_->active(),book_->last_node_pose_known,book_->last_node_pose,
                                      robot_.pose,robot_.localized,tolerance_);
   Json nodes=Json::array(),edges=Json::array();
   if(!book_->order.empty()) {

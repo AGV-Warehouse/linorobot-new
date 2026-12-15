@@ -106,13 +106,14 @@ private:
   void begin_creep(Pose goal,int direction,double distance,double lateral,const std::string& node,bool leaving);
   RobotState::Clock::time_point creep_deadline_{};
   // Parking UNDER a cart (cart.hpp): an order's last node carrying a
-  // parkUnderCart action is the cart centre (theta = entry heading). Nav2 drives
-  // to a staging pose in front of it; then THIS node docks: nose-first creep
+  // parkUnderCart action stands ~1 m in front of a cart, facing it (e.g. the
+  // openTCS point linked to the cart location). The robot drives there
+  // normally; the action then docks: finds the cart ahead, nose-first creep
   // steered on the lidar-measured cart axis, refusing to pass the legs unless
   // lined up, stopping on the centre placed from the far legs. While docking,
   // commands go straight to cmd_vel (the Nav2 collision monitor would stop for
   // the legs, which are the target) behind this node's own short-range guard.
-  enum class CartPhase {Idle, Staging, Acquire, Enter, Backoff, Settle, Exit};
+  enum class CartPhase {Idle, Acquire, Enter, Backoff, Settle, Exit};
   CartParams cart_;
   CartCreepParams cart_creep_;
   bool cart_motion_enable_=false;
@@ -121,7 +122,11 @@ private:
   int cart_retries_max_=2, cart_retries_=0;
   CartPhase cart_phase_=CartPhase::Idle;
   std::string cart_node_;
-  Pose cart_node_pose_{};        // map: the cart node (centre + entry heading)
+  Pose cart_expected_{};         // map: where the action expects the cart centre (node + entry distance ahead)
+  std::string cart_action_id_;   // the running parkUnderCart node action
+  // Docked from (or under a cart reached from) the order's last node: keep
+  // reporting that node as lastNodeId although the robot is ~1 m past it.
+  bool cart_holds_last_node_=false;
   Pose cart_odom_{};             // odom: filtered measured cart pose
   bool cart_have_=false, cart_inside_=false;
   int cart_fix_legs_=0;
@@ -135,10 +140,11 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr cart_pose_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr cart_check_;
   struct CartView {std::string reason; std::vector<Pt> points; Pt sensor; Pose odom_base;};
-  bool cart_moving() const {return cart_phase_!=CartPhase::Idle && cart_phase_!=CartPhase::Staging;}
+  bool cart_moving() const {return cart_phase_!=CartPhase::Idle;}
   bool cart_view(CartView& view);                      // latest /scan in base_footprint + odom->base
   CartFix cart_detect(const CartView& view, Pose expected_base, double gate_xy=-1, double gate_yaw=-1) const;
-  bool start_cart(const Json& node,Pose start);
+  void start_cart(const Json& node,const std::string& action_id);
+  void cart_finish_action(const std::string& status,const std::string& reason);
   bool maybe_exit_cart(const Json& next_node);
   void step_cart();
   void cart_set_phase(CartPhase phase);
