@@ -1496,3 +1496,22 @@ branch unchanged:
   controller's "Control loop missed its desired rate" warnings and CPU.
 Checks: test_park 10/10, wall_park --selftest PASS with UNPARK_MIN. Still to do
 on the robot: a full park -> next order -> unpark run at S4 with these settings.
+
+## 58. Fleet Nav2: turn in place onto the path above ~20 deg (was 45)
+
+**What changed:** `linorobot2_fleet_bridge/config/fleet_navigation.yaml`,
+`FollowPath` (RotationShimController): `angular_dist_threshold` 0.785 -> 0.35,
+`angular_disengage_threshold` 0.3925 -> 0.175. At the start of a new path the
+robot now rotates in place whenever the path heading is more than ~20 deg off,
+and starts driving once within ~10 deg. Before, a robot leaving a spot facing
+furniture with a route heading off by less than 45 deg drove forward on an arc
+toward the furniture until the camera stop zone (0.35 m ahead) halted it. That
+stop is unchanged and working as designed.
+
+**Test:** park nose-in at a spot with furniture ahead (e.g. S4), then send an
+order whose route leaves at 25-40 deg from the robot's heading.
+Pass: after the unpark creep the robot turns in place (`/cmd_vel` linear.x 0,
+angular.z ~0.25) until roughly aligned, then drives; no `CameraStop` halt and
+no forward arc toward the furniture. Regression: straight routes and edges
+whose heading is within 20 deg start driving without a pause; a 90+ deg start
+still turns in place as before.
