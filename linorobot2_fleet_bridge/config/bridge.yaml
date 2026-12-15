@@ -38,9 +38,12 @@ linorobot2_fleet_bridge:
     # cart_motion_enable: false = detection only (fleet/cart_check service);
     # parkUnderCart orders are refused at the cart node until set true.
     cart_motion_enable: false
-    cart_depth_m: 0.64          # leg CENTRE spacing along the entry direction, at lidar height
-    cart_width_m: 0.64          # leg centre spacing across it (the gap the robot passes through)
-    cart_leg_m: 0.04            # leg width the lidar sees
+    # Measured 2026-12-15 by the robot's lidar (10 scans, 4 legs, fit rms
+    # 5.6 mm): square, sides 0.632-0.637, diagonals 0.898/0.900, legs ~3.5 cm
+    # -> 0.60 m free gap for the 0.55 m robot (2.5 cm a side).
+    cart_depth_m: 0.635         # leg CENTRE spacing along the entry direction, at lidar height
+    cart_width_m: 0.635         # leg centre spacing across it (the gap the robot passes through)
+    cart_leg_m: 0.035           # leg width the lidar sees
     cart_entry_distance_m: 1.0  # staging pose: this far in front of the cart centre
     cart_lateral_tol_m: 0.015   # entry gate at the legs: max sideways offset ...
     cart_yaw_tol_rad: 0.05      # ... and heading error (~3 deg); else back off and retry

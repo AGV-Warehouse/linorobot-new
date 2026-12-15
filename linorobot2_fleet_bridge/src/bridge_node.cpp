@@ -978,7 +978,14 @@ std::string BridgeNode::cart_check_report() {
   // Under a cart (centre on the robot)? Else expect one straight ahead.
   auto fix=cart_detect(view,{0,0,0},0.12,0.35);
   bool under=fix.ok && std::hypot(fix.pose.x,fix.pose.y)<0.12;
+  bool nearby=false;
   if(!under) fix=cart_detect(view,{cart_check_distance_,0,0});
+  if(!under && !fix.ok) {
+    // Anywhere in view (no pose/heading gate): the most legs win, then the
+    // nearest. Reports where the cart is and how to draw its fleet node.
+    const auto wide=cart_detect(view,{0,0,0},3.0,cart_detail::PI);
+    if(wide.ok && wide.legs>=3) {fix=wide;nearby=true;}
+  }
   const auto clear=cart_clearance(view.points,fix.ok?&fix.pose:nullptr,cart_);
   const auto side=fmt("clearance left %.1f cm, right %.1f cm, lane ahead %.2f m",clear.left*100,clear.right*100,
                       std::min(clear.front,9.99));
@@ -986,6 +993,23 @@ std::string BridgeNode::cart_check_report() {
     log_event("execution","CART_CHECK",{{"ok",false},{"reason",fix.reason}});
     return "NO FIX: "+fix.reason+fmt(" (looked %.2f m ahead; cart %.2f x %.2f m, legs %.0f mm). ",cart_check_distance_,
                                      cart_.depth,cart_.width,cart_.leg*1000)+side;
+  }
+  if(nearby) {
+    // Entry heading = the cart axis closest to the robot->cart bearing; the
+    // fleet node goes on the cart centre with that theta (map frame).
+    const double bearing=std::atan2(fix.pose.y,fix.pose.x);
+    const double step=std::abs(cart_.depth-cart_.width)<cart_.match_tol?cart_detail::PI/2:cart_detail::PI;
+    double entry=fix.pose.yaw;
+    for(int i=1;i<4;++i) if(std::abs(cart_detail::wrap(fix.pose.yaw+i*step-bearing))<std::abs(cart_detail::wrap(entry-bearing)))
+      entry=cart_detail::wrap(fix.pose.yaw+i*step);
+    const auto in_map=pose_compose(robot_.pose,{fix.pose.x,fix.pose.y,entry});
+    log_event("execution","CART_CHECK",{{"ok",true},{"nearby",true},{"legs",fix.legs},{"rmsM",fix.rms},
+      {"cart",{fix.pose.x,fix.pose.y,fix.pose.yaw}},{"map",{in_map.x,in_map.y,in_map.yaw}}});
+    return std::string("CART NEARBY")+fmt(": centre %.2f m ahead, %.2f m left (%.2f m away); %.0f legs, fit rms %.1f mm. ",
+        fix.pose.x,fix.pose.y,std::hypot(fix.pose.x,fix.pose.y),fix.legs,fix.rms*1000)+
+      fmt("Fleet node for it: map x %.3f, y %.3f, theta %.3f rad (%.0f deg) = entering from the robot's side; ",
+          in_map.x,in_map.y,in_map.yaw,in_map.yaw*57.2958)+
+      fmt("staging %.2f m before the centre. Other entry headings: theta +-90/180 deg. ",cart_entry_distance_)+side+". Nothing moved.";
   }
   const auto r=robot_in_cart({0,0,0},fix.pose);
   const bool aligned=std::abs(r.lateral)<=cart_creep_.lateral_tol && std::abs(r.yaw_err)<=cart_creep_.yaw_tol;

@@ -168,3 +168,17 @@ TEST(Cart, TwoDiagonalLegsAreNotEnough) {
   EXPECT_FALSE(fit_cart({{0.68,0.32},{1.32,-0.32}},{1.0,0,0},k).ok);
   EXPECT_TRUE(fit_cart({{1.32,0.32},{1.32,-0.32}},{1.0,0,0},k).ok);   // the far pair is
 }
+
+TEST(Cart, WideSearchFindsATurnedCartBesideTheRobot) {
+  // As measured on the robot 2026-12-15: 0.635 m square cart, 3.5 cm legs,
+  // centre 1.16 m to the right, turned ~21 deg. Ungated search (cart_check).
+  CartParams k;k.depth=k.width=0.635;k.leg=0.035;
+  const Pose cart{-0.13,-1.15,-1.21};
+  CartParams wide=k;wide.gate_xy=3.0;wide.gate_yaw=PI;
+  const auto fix=detect(scan(cart_legs(cart,k),0.0175),{0,0,0},wide);
+  ASSERT_TRUE(fix.ok)<<fix.reason;
+  EXPECT_EQ(fix.legs,4);
+  EXPECT_NEAR(fix.pose.x,-0.13,0.01);EXPECT_NEAR(fix.pose.y,-1.15,0.01);
+  // The normal 20 deg gate refuses it from a heading 21 deg off.
+  EXPECT_FALSE(detect(scan(cart_legs(cart,k),0.0175),{-0.13,-1.15,-PI/2},k).ok);
+}
