@@ -91,8 +91,15 @@ controller_server:
     FollowPath:
       plugin: nav2_rotation_shim_controller::RotationShimController
       primary_controller: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      angular_dist_threshold: 0.785
-      angular_disengage_threshold: 0.3925
+      # Turn in place onto the path first when it is more than ~20 deg off
+      # (was 45). Leaving a spot facing furniture with the route going another
+      # way, anything under 45 deg was driven as a forward ARC toward the
+      # furniture (and the camera stop at 0.35 m then halted it). Rotation is
+      # safe there: the unpark creep only ends where the corner sweep is free.
+      # Disengage at ~10 deg, then RPP drives (its own rotate_to_heading_min_angle
+      # below still covers mid-path heading jumps).
+      angular_dist_threshold: 0.35
+      angular_disengage_threshold: 0.175
       forward_sampling_distance: 0.5
       rotate_to_heading_angular_vel: 0.25
       max_angular_accel: 0.5
