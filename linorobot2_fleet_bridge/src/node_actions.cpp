@@ -8,6 +8,7 @@ ActionKind action_kind(const std::string& type) {
   if(type=="drop") return ActionKind::Drop;
   if(type=="startCharging") return ActionKind::StartCharging;
   if(type=="stopCharging") return ActionKind::StopCharging;
+  if(type=="parkUnderCart") return ActionKind::ParkUnderCart;
   return ActionKind::Unsupported;
 }
 bool needs_operator(ActionKind kind) {

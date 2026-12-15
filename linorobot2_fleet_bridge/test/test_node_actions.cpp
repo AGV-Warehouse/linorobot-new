@@ -21,7 +21,9 @@ TEST(NodeActions, KnownTypesAreTyped) {
   EXPECT_EQ(action_kind("pick"),ActionKind::Pick);
   EXPECT_EQ(action_kind("drop"),ActionKind::Drop);
   EXPECT_EQ(action_kind("startCharging"),ActionKind::StartCharging);
+  EXPECT_EQ(action_kind("parkUnderCart"),ActionKind::ParkUnderCart);
   EXPECT_EQ(action_kind("lift"),ActionKind::Unsupported);
+  EXPECT_FALSE(needs_operator(ActionKind::ParkUnderCart));
   EXPECT_TRUE(needs_operator(ActionKind::Pick));
   EXPECT_FALSE(needs_operator(ActionKind::StartCharging));
 }
@@ -65,4 +67,15 @@ TEST(NodeActions, ReusedIdInLaterUpdateOfNextOrderStartsWaiting) {
   b.accept(update,"map");
   ASSERT_EQ(b.actions.size(),1u);
   EXPECT_EQ(b.actions[0]["actionType"],"drop");EXPECT_EQ(b.actions[0]["actionStatus"],"WAITING");
+}
+TEST(NodeActions, ParkUnderCartOnlyOnTheLastNodeWithAHeading) {
+  Journal j(":memory:");OrderBook b(j);b.cancel();
+  auto no_theta=station_order("o1","parkUnderCart");
+  EXPECT_THROW(b.accept(no_theta,"map"),std::invalid_argument);
+  auto first=station_order("o1","parkUnderCart");
+  first["nodes"][0]["actions"]=first["nodes"][1]["actions"];first["nodes"][1]["actions"]=Json::array();
+  first["nodes"][0]["nodePosition"]["theta"]=0.0;
+  EXPECT_THROW(b.accept(first,"map"),std::invalid_argument);
+  auto ok=station_order("o1","parkUnderCart");ok["nodes"][1]["nodePosition"]["theta"]=0.0;
+  EXPECT_NO_THROW(b.accept(ok,"map"));
 }

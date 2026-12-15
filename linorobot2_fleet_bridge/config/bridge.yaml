@@ -29,6 +29,27 @@ linorobot2_fleet_bridge:
     park_min_gap_m: 0.05
     park_min_gap_back_m: 0.10
     park_creep_speed: 0.03
+    # Parking UNDER a cart: an order's LAST node with a `parkUnderCart` action
+    # (openTCS destination operation "parkUnderCart") is the cart centre; its
+    # theta is the entry heading (the robot drives in nose first). Nav2 drives
+    # to a staging pose cart_entry_distance_m in front; the bridge then docks
+    # on the lidar-measured legs, straight to cmd_vel behind its own guard (the
+    # collision monitor is bypassed: the legs are the target). TESTING.md.
+    # cart_motion_enable: false = detection only (fleet/cart_check service);
+    # parkUnderCart orders are refused at the cart node until set true.
+    cart_motion_enable: false
+    cart_depth_m: 0.64          # leg CENTRE spacing along the entry direction, at lidar height
+    cart_width_m: 0.64          # leg centre spacing across it (the gap the robot passes through)
+    cart_leg_m: 0.04            # leg width the lidar sees
+    cart_entry_distance_m: 1.0  # staging pose: this far in front of the cart centre
+    cart_lateral_tol_m: 0.015   # entry gate at the legs: max sideways offset ...
+    cart_yaw_tol_rad: 0.05      # ... and heading error (~3 deg); else back off and retry
+    cart_retries: 2
+    cart_center_tol_m: 0.02     # final stop must be this close to the centre
+    cart_speed: 0.03            # m/s, max 0.05
+    cart_min_side_gap_m: 0.008  # stop before anything gets this close beside the body
+    cart_front_stop_m: 0.06     # non-leg return this close ahead of the nose = stop
+    cart_check_distance_m: 1.0  # fleet/cart_check looks for a cart this far ahead
     # Initial-pose covariance sent to AMCL in initPosition (x/y share one variance).
     initial_pose_covariance_xy: 0.25
     initial_pose_covariance_yaw: 0.0685

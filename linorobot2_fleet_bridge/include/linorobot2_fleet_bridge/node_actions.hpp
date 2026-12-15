@@ -13,6 +13,8 @@ enum class ActionKind {
   Drop,            // operator takes the load off, then confirms
   StartCharging,   // ask the charger to start; finished once the battery reports charging
   StopCharging,    // ask the charger to stop; finished once charging has stopped
+  ParkUnderCart,   // on the order's LAST node (= cart centre, theta = entry heading):
+                   // reach it by docking under the cart (cart.hpp); finished on arrival
   Unsupported
 };
 ActionKind action_kind(const std::string& type);

@@ -3,6 +3,8 @@
 #include <mutex>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <geometry_msgs/msg/twist.hpp>
@@ -21,6 +23,7 @@
 #include "linorobot2_fleet_bridge/mqtt_transport.hpp"
 #include "linorobot2_fleet_bridge/runtime_policy.hpp"
 #include "linorobot2_fleet_bridge/park.hpp"
+#include "linorobot2_fleet_bridge/cart.hpp"
 namespace fleet {
 class BridgeNode: public rclcpp::Node {
 public:
@@ -102,7 +105,48 @@ private:
   bool maybe_unpark(const Json& next_node);
   void begin_creep(Pose goal,int direction,double distance,double lateral,const std::string& node,bool leaving);
   RobotState::Clock::time_point creep_deadline_{};
-  bool motion_busy() const {return nav_->busy() || creep_active_;}
+  // Parking UNDER a cart (cart.hpp): an order's last node carrying a
+  // parkUnderCart action is the cart centre (theta = entry heading). Nav2 drives
+  // to a staging pose in front of it; then THIS node docks: nose-first creep
+  // steered on the lidar-measured cart axis, refusing to pass the legs unless
+  // lined up, stopping on the centre placed from the far legs. While docking,
+  // commands go straight to cmd_vel (the Nav2 collision monitor would stop for
+  // the legs, which are the target) behind this node's own short-range guard.
+  enum class CartPhase {Idle, Staging, Acquire, Enter, Backoff, Settle, Exit};
+  CartParams cart_;
+  CartCreepParams cart_creep_;
+  bool cart_motion_enable_=false;
+  double cart_entry_distance_=1.0, cart_center_tol_=0.02, cart_check_distance_=1.0;
+  double cart_min_side_gap_=0.008, cart_front_stop_=0.06;
+  int cart_retries_max_=2, cart_retries_=0;
+  CartPhase cart_phase_=CartPhase::Idle;
+  std::string cart_node_;
+  Pose cart_node_pose_{};        // map: the cart node (centre + entry heading)
+  Pose cart_odom_{};             // odom: filtered measured cart pose
+  bool cart_have_=false, cart_inside_=false;
+  int cart_fix_legs_=0;
+  CartClearance cart_clear_{};
+  RobotState::Clock::time_point cart_last_fix_{}, cart_deadline_{}, cart_phase_at_{};
+  sensor_msgs::msg::LaserScan::ConstSharedPtr scan_;
+  RobotState::Clock::time_point scan_at_{};
+  std::uint64_t scan_seq_=0, cart_scan_used_=0;
+  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cart_cmd_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr cart_pose_pub_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr cart_check_;
+  struct CartView {std::string reason; std::vector<Pt> points; Pt sensor; Pose odom_base;};
+  bool cart_moving() const {return cart_phase_!=CartPhase::Idle && cart_phase_!=CartPhase::Staging;}
+  bool cart_view(CartView& view);                      // latest /scan in base_footprint + odom->base
+  CartFix cart_detect(const CartView& view, Pose expected_base, double gate_xy=-1, double gate_yaw=-1) const;
+  bool start_cart(const Json& node,Pose start);
+  bool maybe_exit_cart(const Json& next_node);
+  void step_cart();
+  void cart_set_phase(CartPhase phase);
+  void cart_drive(double v,double w);
+  void cart_halt();
+  void block_navigation(const std::string& why);
+  std::string cart_check_report();
+  bool motion_busy() const {return nav_->busy() || creep_active_ || cart_moving();}
   void publish_gated(const geometry_msgs::msg::Twist& request);
   void step_creep();
   bool start_park(const Json& node,Pose start,Pose target);

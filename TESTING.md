@@ -1496,3 +1496,79 @@ branch unchanged:
   controller's "Control loop missed its desired rate" warnings and CPU.
 Checks: test_park 10/10, wall_park --selftest PASS with UNPARK_MIN. Still to do
 on the robot: a full park -> next order -> unpark run at S4 with these settings.
+
+## 57. Parking under a cart (fleet bridge, `parkUnderCart`)
+
+**What changed:** the fleet bridge can drive in UNDER a cart and stop on its
+centre. Geometry in `linorobot2_fleet_bridge/include/linorobot2_fleet_bridge/cart.hpp`
+(unit tests `test/test_cart.cpp`), state machine `step_cart()` in
+`src/bridge_node.cpp`, parameters `cart_*` in `config/bridge.yaml`.
+
+- Trigger: an order whose LAST node has a `parkUnderCart` action (openTCS:
+  destination operation `parkUnderCart` on the cart location). The node is the
+  cart centre; its theta is the entry heading. Refused on the first node or
+  without theta.
+- Nav2 drives to a staging pose `cart_entry_distance_m` (1.0 m) in front,
+  facing in. Then the bridge docks itself: legs found in `/scan` (the same
+  masked scan the collision monitor uses), cart pose kept in `odom` (AMCL
+  jumps cannot move the goal), nose-first creep at 0.03 m/s steering onto the
+  cart axis.
+- Entry gate when the nose reaches the near legs: |lateral| <= 1.5 cm and
+  |heading| <= ~3 deg, else it backs out to staging and retries (2x), then
+  refuses with the numbers. Past the gate turning is capped at 0.04 rad/s.
+- Final stop is placed from the FAR legs (near legs are behind the lidar's
+  blind line, x < -0.10 m, once inside); must land within 2 cm of centre.
+- While docking, commands go straight to `cmd_vel` (velocity smoother and
+  collision monitor bypassed: they would stop for the legs). Own guard:
+  stop if anything is < 8 mm beside the body, or a non-leg return is ahead
+  in the lane closer than 6 cm (near the end: closer than the stop point +
+  1.5 cm). Pause, cancel, e-stop, stale sensors and the route corridor still
+  apply. NOTE: the camera stop zone is NOT active while docking.
+- Leaving: at the start of the next order, if the lidar shows the robot
+  centred under a cart, it reverses straight out along the cart axis to the
+  staging distance, then drives normally.
+- `cart_motion_enable: false` (default) = detection only: the cart node is
+  refused before any docking motion. `fleet/cart_check` never moves.
+
+**Cart geometry** (`cart_depth_m`, `cart_width_m`, `cart_leg_m`): leg CENTRE
+spacings at lidar height. Defaults 0.64 x 0.64 m, 4 cm legs = "about 60 cm of
+space" from the user, NOT measured. Measure and set them in `~/agv01.yaml`
+before stage 1. The bridge refuses to start if the robot (0.55 m) does not fit
+between the legs with 2 x `cart_min_side_gap_m` to spare.
+
+**Unit tests** (no robot):
+```bash
+cd linorobot2_fleet_bridge && cmake -S . -B /tmp/fc -DFLEET_CORE_ONLY=ON && cmake --build /tmp/fc -j3 && (cd /tmp/fc && ctest)
+```
+Pass: all 7 suites; `test_cart` covers: 4 legs from staging, far pair only
+when centred, square-cart heading snap, a look-alike cart 0.8 m away and a
+diagonal-only pair refused, the gate refusing 3 cm / 5 deg, convergence from
+5 cm / 7 deg off at staging to < 1 cm on centre with the body corners inside
+the legs' inner faces, and the reverse exit.
+
+**Stage 1 -- detection only (nothing moves).** Robot ~1 m in front of the
+cart, roughly facing it; fleet stack running with this bridge.
+```bash
+ros2 service call /fleet/cart_check std_srvs/srv/Trigger
+```
+Pass: `CART AHEAD: centre ~1.0 m ahead ... 4 legs, fit rms < 10 mm`, the
+centre matches a tape measure within 2 cm, repeated calls agree within 1 cm.
+Shift the robot 3 cm sideways / turn it 5 deg: the reported lateral/heading
+follow. Push the robot (by hand, agent running) under the cart centre:
+`CART OVERHEAD`, 2 legs (the far pair), lateral within 1 cm of a tape
+measurement, clearance left/right both > 1 cm. Move the cart away: `NO FIX`.
+
+**Stage 2 -- cardboard legs** (four 4 cm tubes at the measured spacing, no
+deck): set `cart_motion_enable: true`, draw a cart location + node at the
+centre with theta = entry heading, send an order ending there with
+`parkUnderCart`. Watch `journalctl -u agv-fleet -f | grep CART_`:
+`CART_PLANNED -> CART_PHASE staging -> acquire -> CART_FOUND -> enter ->
+CART_GATE_PASSED -> settle -> CART_PARKED`. Pass: no leg touched, final
+`CART_PARKED` lateral/along within 2 cm, matches a tape measure. Then:
+misplace one tube 3 cm -> `CART_REALIGN` or a refusal, never a push-through;
+a box in the lane -> "obstacle ... ahead" stop; next order -> `CART_EXIT_STARTED`
+-> `CART_EXITED` and normal driving.
+
+**Stage 3 -- the real cart:** stage 2 again, plus check the deck/crossbars
+are above the lidar plane (`fleet/cart_check` lane ahead > 0.4 m when lined
+up) and the camera does not see something the lidar misses under the deck.
