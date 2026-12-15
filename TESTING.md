@@ -1531,9 +1531,12 @@ centre. Geometry in `linorobot2_fleet_bridge/include/linorobot2_fleet_bridge/car
   refused before any docking motion. `fleet/cart_check` never moves.
 
 **Cart geometry** (`cart_depth_m`, `cart_width_m`, `cart_leg_m`): leg CENTRE
-spacings at lidar height. Defaults 0.64 x 0.64 m, 4 cm legs = "about 60 cm of
-space" from the user, NOT measured. Measure and set them in `~/agv01.yaml`
-before stage 1. The bridge refuses to start if the robot (0.55 m) does not fit
+spacings at lidar height. Measured 2026-12-15 with the robot's lidar: square
+0.635 x 0.635 m (sides 0.632-0.637, diagonals 0.898/0.900), legs ~3.5 cm, fit
+rms 5.6 mm -> defaults and `~/agv01.yaml`. A square cart can be entered from
+any side; the fleet node's theta must be within 20 deg of a side.
+`fleet/cart_check` also searches all around the robot (`CART NEARBY`) and
+prints the map pose + theta to draw the cart's fleet node with. The bridge refuses to start if the robot (0.55 m) does not fit
 between the legs with 2 x `cart_min_side_gap_m` to spare.
 
 **Unit tests** (no robot):
