@@ -72,10 +72,10 @@ TEST(NodeActions, ParkUnderCartOnlyOnTheLastNodeWithAHeading) {
   Journal j(":memory:");OrderBook b(j);b.cancel();
   auto no_theta=station_order("o1","parkUnderCart");
   EXPECT_THROW(b.accept(no_theta,"map"),std::invalid_argument);
-  auto first=station_order("o1","parkUnderCart");
-  first["nodes"][0]["actions"]=first["nodes"][1]["actions"];first["nodes"][1]["actions"]=Json::array();
-  first["nodes"][0]["nodePosition"]["theta"]=0.0;
-  EXPECT_THROW(b.accept(first,"map"),std::invalid_argument);
+  auto not_last=station_order("o1","parkUnderCart");
+  not_last["nodes"][0]["actions"]=not_last["nodes"][1]["actions"];not_last["nodes"][1]["actions"]=Json::array();
+  not_last["nodes"][0]["nodePosition"]["theta"]=0.0;
+  EXPECT_THROW(b.accept(not_last,"map"),std::invalid_argument);
   auto ok=station_order("o1","parkUnderCart");ok["nodes"][1]["nodePosition"]["theta"]=0.0;
   EXPECT_NO_THROW(b.accept(ok,"map"));
 }

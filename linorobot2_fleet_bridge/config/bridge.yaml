@@ -30,9 +30,10 @@ linorobot2_fleet_bridge:
     park_min_gap_back_m: 0.10
     park_creep_speed: 0.03
     # Parking UNDER a cart: an order's LAST node with a `parkUnderCart` action
-    # (openTCS destination operation "parkUnderCart") is the cart centre; its
-    # theta is the entry heading (the robot drives in nose first). Nav2 drives
-    # to a staging pose cart_entry_distance_m in front; the bridge then docks
+    # (openTCS: the cart location, linked to the point in front of the cart,
+    # offers operation "parkUnderCart") stands ~cart_entry_distance_m in front
+    # of the cart, theta facing it. The robot drives there normally; the
+    # action then finds the cart ahead and docks
     # on the lidar-measured legs, straight to cmd_vel behind its own guard (the
     # collision monitor is bypassed: the legs are the target). TESTING.md.
     # cart_motion_enable: false = detection only (fleet/cart_check service);
@@ -44,7 +45,7 @@ linorobot2_fleet_bridge:
     cart_depth_m: 0.635         # leg CENTRE spacing along the entry direction, at lidar height
     cart_width_m: 0.635         # leg centre spacing across it (the gap the robot passes through)
     cart_leg_m: 0.035           # leg width the lidar sees
-    cart_entry_distance_m: 1.0  # staging pose: this far in front of the cart centre
+    cart_entry_distance_m: 1.0  # cart centre expected this far ahead of the node; also the back-out distance
     cart_lateral_tol_m: 0.015   # entry gate at the legs: max sideways offset of the widest body point
                                 # (centre offset + corner swing from heading); <= gap a side - cart_min_side_gap_m
     cart_yaw_tol_rad: 0.05      # ... and heading error (~3 deg); else back off and retry

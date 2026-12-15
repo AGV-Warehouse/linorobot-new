@@ -1504,12 +1504,16 @@ centre. Geometry in `linorobot2_fleet_bridge/include/linorobot2_fleet_bridge/car
 (unit tests `test/test_cart.cpp`), state machine `step_cart()` in
 `src/bridge_node.cpp`, parameters `cart_*` in `config/bridge.yaml`.
 
-- Trigger: an order whose LAST node has a `parkUnderCart` action (openTCS:
-  destination operation `parkUnderCart` on the cart location). The node is the
-  cart centre; its theta is the entry heading. Refused on the first node or
-  without theta.
-- Nav2 drives to a staging pose `cart_entry_distance_m` (1.0 m) in front,
-  facing in. Then the bridge docks itself: legs found in `/scan` (the same
+- Trigger: an order whose LAST node has a `parkUnderCart` action. openTCS:
+  give the cart location the operation `parkUnderCart`, linked to the point
+  that stands ~1 m in front of the cart facing it (e.g. `C1-in`). No point at
+  the cart centre. Refused on a non-last node or without theta. (First
+  version, 2026-12-14, wanted the node AT the cart centre; changed 12-15: the
+  robot finds the cart itself, so the openTCS model needs nothing new.)
+- The robot drives to that node normally (never wall-parking). The action
+  then runs (RUNNING, no 10 s deadline): the cart is expected
+  `cart_entry_distance_m` (1.0 m) ahead, within 0.30 m / 20 deg. Docking:
+  legs found in `/scan` (the same
   masked scan the collision monitor uses), cart pose kept in `odom` (AMCL
   jumps cannot move the goal), nose-first creep at 0.03 m/s steering onto the
   cart axis.
@@ -1526,6 +1530,9 @@ centre. Geometry in `linorobot2_fleet_bridge/include/linorobot2_fleet_bridge/car
   in the lane closer than 6 cm (near the end: closer than the stop point +
   1.5 cm). Pause, cancel, e-stop, stale sensors and the route corridor still
   apply. NOTE: the camera stop zone is NOT active while docking.
+- The action FINISHES once parked (FAILED + NAVIGATION_FAILED with the reason
+  otherwise). While docked the bridge keeps reporting that node as
+  lastNodeId although the robot is ~1 m past it, so openTCS keeps its position.
 - Leaving: at the start of the next order, if the lidar shows the robot
   centred under a cart, it reverses straight out along the cart axis to the
   staging distance, then drives normally.
@@ -1564,10 +1571,10 @@ follow. Push the robot (by hand, agent running) under the cart centre:
 measurement, clearance left/right both > 1 cm. Move the cart away: `NO FIX`.
 
 **Stage 2 -- cardboard legs** (four 4 cm tubes at the measured spacing, no
-deck): set `cart_motion_enable: true`, draw a cart location + node at the
-centre with theta = entry heading, send an order ending there with
-`parkUnderCart`. Watch `journalctl -u agv-fleet -f | grep CART_`:
-`CART_PLANNED -> CART_PHASE staging -> acquire -> CART_FOUND -> enter ->
+deck): set `cart_motion_enable: true`, give the location whose point is ~1 m
+in front of the legs (facing them) the operation `parkUnderCart`, send an
+order to it with that operation. Watch `journalctl -u agv-fleet -f | grep CART_`:
+`CART_PLANNED -> CART_PHASE acquire -> CART_FOUND -> enter ->
 CART_GATE_PASSED -> settle -> CART_PARKED`. Pass: no leg touched, final
 `CART_PARKED` lateral/along within 2 cm, matches a tape measure. Then:
 misplace one tube 3 cm -> `CART_REALIGN` or a refusal, never a push-through;
