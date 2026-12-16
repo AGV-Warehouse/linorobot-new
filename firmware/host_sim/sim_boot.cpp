@@ -537,15 +537,17 @@ int main()
         }
     }
     CHECK(l_seen && r_seen, "drive frames reached both motors");
-    CHECK(fabsf(l_last) > fabsf(l_first) + 0.5f,
+    (void)l_first; (void)r_first;
+    CHECK(fabsf(l_last) > fabsf(req_wheel) + 0.5f,
           "slow wheel's command ramps up (trim integrating)");
     CHECK(fabsf(l_last) <= fabsf(req_wheel) + WHEEL_TRIM_MAX + 0.05f,
           "trim respects its clamp");
-    CHECK(fabsf(r_last - r_first) < 0.15f,
+    CHECK(fabsf(fabsf(r_last) - fabsf(req_wheel)) < 0.15f,
           "on-speed wheel's command stays put");
     // A stop must reset the trim: the first drive frame after restarting from
-    // rest must not carry the stale trim.
-    for (int i = 0; i < 5; i++) driveTick(0.0, 0.0);
+    // rest must not carry the stale trim. (100 ticks: the servo build ramps
+    // the command down, so give it time to reach rest.)
+    for (int i = 0; i < 100; i++) driveTick(0.0, 0.0);
     f_mark = sent.size();
     driveTick(0.05, 0.0);
     float l_resume = 0; bool resume_seen = false;
@@ -554,8 +556,37 @@ int main()
         {
             l_resume = sent[i].v_des; resume_seen = true; break;
         }
-    CHECK(resume_seen && fabsf(fabsf(l_resume) - fabsf(req_wheel)) < 0.1f,
+    CHECK(resume_seen && fabsf(l_resume) < fabsf(req_wheel) + 0.1f,
           "trim resets at zero command (no lurch on restart)");
+
+#ifdef MOTOR_SERVO_SPEED
+    printf("Scenario G: step command -> speed frames ramp at SERVO_RAMP_RADPS2\n");
+    // Continues from the restart above: one frame out of rest, then a step up
+    // and a step back to zero. No two consecutive left frames may differ by
+    // more than one control period of ramp.
+    for (int i = 0; i < 60; i++) driveTick(0.05, 0.0);
+    float top = 0.0f;
+    for (size_t i = f_mark; i < sent.size(); i++)
+        if (sent[i].id == LEFT_MOTOR_CMD_ID) top = fabsf(sent[i].v_des);
+    for (int i = 0; i < 100; i++) driveTick(0.0, 0.0);
+    // Rate between consecutive frames, from their timestamps (the fake clock
+    // also ticks on every millis() call, so a period is a little over 20 ms).
+    float prev = 0.0f, worst = 0.0f;
+    uint32_t prev_t = 0;
+    for (size_t i = f_mark; i-- > 0;) // last left frame before the step (at rest)
+        if (sent[i].id == LEFT_MOTOR_CMD_ID) { prev = sent[i].v_des; prev_t = sent[i].t; break; }
+    for (size_t i = f_mark; i < sent.size(); i++)
+    {
+        if (sent[i].id != LEFT_MOTOR_CMD_ID) continue;
+        worst = fmaxf(worst, fabsf(sent[i].v_des - prev) * 1000.0f / (sent[i].t - prev_t));
+        prev = sent[i].v_des;
+        prev_t = sent[i].t;
+    }
+    printf("  worst slew %.2f rad/s^2 (limit %.2f)\n", worst, SERVO_RAMP_RADPS2);
+    CHECK(worst <= SERVO_RAMP_RADPS2 * 1.1f, "no speed frame steps more than the ramp allows");
+    CHECK(fabsf(top) > fabsf(req_wheel) - 0.05f, "ramp reaches the commanded speed");
+    CHECK(sent.back().is_brake, "ramps back down to a zero-speed hold");
+#endif
 
     printf(failures ? "\n%d FAILURE(S)\n" : "\nALL SCENARIOS PASS\n", failures);
     return failures ? 1 : 0;

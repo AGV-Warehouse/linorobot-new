@@ -59,7 +59,16 @@ public:
         float v_des = dir_ * wheel_omega;
         v_des = constrain(v_des, -MAX_WHEEL_OMEGA, MAX_WHEEL_OMEGA);
 #ifdef MOTOR_SERVO_SPEED
-        sendServoSpeed(v_des);
+        // The drive's speed loop answers a step with a current spike, so
+        // slew the command here. dt is capped so a gap between calls cannot
+        // turn into one big step.
+        uint32_t now = millis();
+        uint32_t dt_ms = now - last_cmd_ms_;
+        if (dt_ms > 100) dt_ms = 100;
+        last_cmd_ms_ = now;
+        float step = SERVO_RAMP_RADPS2 * dt_ms / 1000.0f;
+        ramped_ += constrain(v_des - ramped_, -step, step);
+        sendServoSpeed(ramped_);
         return;
 #endif
 
@@ -76,6 +85,7 @@ public:
     void stop()
     {
 #ifdef MOTOR_SERVO_SPEED
+        ramped_ = 0.0f;       // immediate, not ramped: stall latch and boot
         sendServoSpeed(0.0f); // the drive's speed loop holds zero
         return;
 #endif
@@ -183,6 +193,8 @@ private:
     volatile float feedback_pos_;       // rad, motor frame
     volatile float feedback_cur_;       // amps, motor frame
     volatile uint32_t last_feedback_ms_;
+    float ramped_ = 0.0f;               // slew-limited command, rad/s, motor frame
+    uint32_t last_cmd_ms_ = 0;
 };
 
 inline void ak10Begin()

@@ -97,6 +97,13 @@
 // int32 ERPM, no enable handshake. MIT mode is unproven on them. The motors
 // are at CAN IDs 1 (left) / 2 (right), as on that bench.
 #define MOTOR_SERVO_SPEED
+// Firmware slew limit on the speed command, both directions. 2.1 rad/s^2 =
+// 20 output rpm/s, the bench firmware's default ramp = 0.126 m/s^2 at the
+// wheel rim. It sits above the upstream ramps (teleop 0.05, Nav2 0.05 accel /
+// 0.1 decel m/s^2) so it only bites on a raw step or the cmd_vel timeout.
+// It also limits braking: stopping from v takes v / 0.126 s -- raise it
+// before raising the 0.05 m/s speed cap. The overcurrent latch bypasses it.
+#define SERVO_RAMP_RADPS2    2.1f
 #define LEFT_MOTOR_ID        1       // low byte of the 0x29xx status frame ID
 #define RIGHT_MOTOR_ID       2
 #define LEFT_MOTOR_CMD_ID    (0x300 | LEFT_MOTOR_ID)   // servo speed frame

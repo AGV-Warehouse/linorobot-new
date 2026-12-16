@@ -987,9 +987,10 @@ On the robot, in order, wheels OFF the floor until step 5:
    /motor_current --once --field data` shows frames rx climbing and CAN errors 0/0.
 4. Wheels up, teleop at 0.05 m/s: both wheels turn the right way, break away
    from rest without lurching, /motor_current well under OVERCURRENT_AMPS
-   (re-set it to ~2x the normal draw). Speed commands are not ramped by the
-   firmware: start at 0.05 m/s and watch the current on a step before going
-   faster. If a wheel does not turn, check `/motor_current` [3] (last raw CAN
+   (re-set it to ~2x the normal draw). The firmware ramps the speed command at
+   `SERVO_RAMP_RADPS2` (2.1 rad/s^2 = 20 rpm/s = 0.126 m/s^2, up and down; host
+   sim scenario G): publish a raw 0.05 m/s step and the wheels should take
+   ~0.4 s to reach speed and ~0.4 s to stop, with no current spike. If a wheel does not turn, check `/motor_current` [3] (last raw CAN
    id) reads 0x2901/0x2902 = 10497/10498.
 5. Floor, tape test (section 4): drive a measured 1.5 m, divide
    ERPM_TO_WHEEL_RADPS by (reported / actual), re-flash, repeat to +-0.05 m.
