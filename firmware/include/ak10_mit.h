@@ -58,6 +58,10 @@ public:
     {
         float v_des = dir_ * wheel_omega;
         v_des = constrain(v_des, -MAX_WHEEL_OMEGA, MAX_WHEEL_OMEGA);
+#ifdef MOTOR_SERVO_SPEED
+        sendServoSpeed(v_des);
+        return;
+#endif
 
         // Friction FF ramps with the command instead of stepping to the full
         // +/-SPIN_TORQUE_FF for any nonzero v_des -- the old bang-bang put an
@@ -71,6 +75,10 @@ public:
     // Active brake: hold velocity at zero with damping only.
     void stop()
     {
+#ifdef MOTOR_SERVO_SPEED
+        sendServoSpeed(0.0f); // the drive's speed loop holds zero
+        return;
+#endif
         sendMIT(0.0f, 0.0f, 0.0f, SPIN_KD, 0.0f);
     }
 
@@ -122,6 +130,23 @@ public:
     }
 
 private:
+    // Servo-mode speed loop command (see MOTOR_SERVO_SPEED in config.h):
+    // 4-byte big-endian int32 ERPM. Uses the feedback scale (one status count
+    // = 10 ERPM), so commanded and measured speed are in the same units.
+    void sendServoSpeed(float v_des)
+    {
+        int32_t erpm = (int32_t)(v_des * 10.0f / ERPM_TO_WHEEL_RADPS);
+        CAN_message_t msg;
+        msg.id = cmd_id_;
+        msg.len = 4;
+        msg.flags.extended = 1;
+        msg.buf[0] = (uint8_t)(erpm >> 24);
+        msg.buf[1] = (uint8_t)(erpm >> 16);
+        msg.buf[2] = (uint8_t)(erpm >> 8);
+        msg.buf[3] = (uint8_t)erpm;
+        ak10_can.write(msg);
+    }
+
     void sendMIT(float p_des, float v_des, float kp, float kd, float t_ff)
     {
         p_des = constrain(p_des, P_MIN, P_MAX);
@@ -197,6 +222,12 @@ inline void ak10CanErrors(uint8_t &tec, uint8_t &rec)
 // and accept the small enable transient.
 inline void ak10EnterMotorMode(uint32_t cmd_id)
 {
+#ifdef MOTOR_SERVO_SPEED
+    // Servo mode takes speed frames with no handshake. FF..FC must NOT go to
+    // the speed-frame ID: its first 4 bytes would read as ERPM -1.
+    (void)cmd_id;
+    return;
+#endif
     CAN_message_t msg;
     msg.id = cmd_id;
     msg.len = 8;

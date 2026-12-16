@@ -63,6 +63,24 @@ struct SentFrame
 };
 std::vector<SentFrame> sent;
 
+#ifdef MOTOR_SERVO_SPEED
+// Servo speed mode: no enable handshake (so no enable jerk), motors stream as
+// soon as they have power, and every command is a 4-byte int32 ERPM frame.
+const int HANDSHAKES = 0;
+static int32_t servoErpm(const CAN_message_t &m)
+{
+    return (int32_t)(((uint32_t)m.buf[0] << 24) | ((uint32_t)m.buf[1] << 16) |
+                     ((uint32_t)m.buf[2] << 8) | m.buf[3]);
+}
+static bool isHandshake(const CAN_message_t &) { return false; }
+static bool isBrake(const CAN_message_t &m) { return m.len == 4 && servoErpm(m) == 0; }
+static bool isDrive(const CAN_message_t &m) { return m.len == 4 && servoErpm(m) != 0; }
+static float mitVdes(const CAN_message_t &m) // commanded wheel rad/s
+{
+    return (float)servoErpm(m) * ERPM_TO_WHEEL_RADPS / 10.0f;
+}
+#else
+const int HANDSHAKES = 1; // per motor
 static bool isHandshake(const CAN_message_t &m)
 {
     if (m.len != 8 || m.buf[7] != 0xFC) return false;
@@ -95,6 +113,12 @@ static float mitVdes(const CAN_message_t &m)
     uint32_t v = ((uint32_t)m.buf[5] << 4) | (m.buf[6] >> 4);
     return ak10_uint_to_float(v, V_MIN, V_MAX, 12);
 }
+#endif
+
+static bool enabled(const FakeMotor &fm)
+{
+    return fm.powered && (fm.in_motor_mode || !HANDSHAKES);
+}
 
 static void busWrite(const CAN_message_t &m)
 {
@@ -115,7 +139,7 @@ static bool busRead(CAN_message_t &m)
 {
     for (FakeMotor *fm : {&fm_left, &fm_right})
     {
-        if (!fm->powered || !fm->in_motor_mode) continue;
+        if (!enabled(*fm)) continue;
         if (fake_now - fm->last_stream_ms >= 20)
         {
             fm->last_stream_ms = fake_now;
@@ -387,8 +411,8 @@ int main()
     // The handshake is unconditional (see setup_motor_fragment), so a
     // re-enable transient per motor is ACCEPTED here -- the alternative
     // (probe-gating) left real motors undriveable after a battery cycle.
-    CHECK(handshakesSent() == 2, "handshake sent to both motors (by design)");
-    CHECK(fm_left.jerks == 1 && fm_right.jerks == 1,
+    CHECK(handshakesSent() == 2 * HANDSHAKES, "handshake sent to both motors (by design)");
+    CHECK(fm_left.jerks == HANDSHAKES && fm_right.jerks == HANDSHAKES,
           "at most one enable transient per motor, immediately braked");
     CHECK(everyHandshakeBrakedSameMs(),
           "each enable braked in the same millisecond (no unopposed window)");
@@ -404,10 +428,10 @@ int main()
     fm_left.in_motor_mode = fm_right.in_motor_mode = false;
     teensyPowerOn();
     setup_motor_fragment();
-    CHECK(handshakesSent() == 2, "exactly one handshake per motor");
-    CHECK(fm_left.jerks == 1 && fm_right.jerks == 1,
+    CHECK(handshakesSent() == 2 * HANDSHAKES, "exactly one handshake per motor");
+    CHECK(fm_left.jerks == HANDSHAKES && fm_right.jerks == HANDSHAKES,
           "one unavoidable enable transient per motor (cold power-on only)");
-    CHECK(fm_left.in_motor_mode && fm_right.in_motor_mode, "motors enabled");
+    CHECK(enabled(fm_left) && enabled(fm_right), "motors enabled");
     CHECK(everyHandshakeBrakedSameMs(),
           "each enable braked in the same millisecond (no unopposed window)");
     CHECK(brakeHeldAfterLastHandshake(),
@@ -421,9 +445,9 @@ int main()
     setup_motor_fragment(); // handshake goes to dead bus, motors ignore it
     fm_left.powered = fm_right.powered = true; // battery switched on now
     uint32_t t_on = fake_now;
-    while (fake_now - t_on < 8000 && !(fm_left.in_motor_mode && fm_right.in_motor_mode))
+    while (fake_now - t_on < 8000 && !(left_motor->feedbackFresh() && right_motor->feedbackFresh()))
         loop_motor_fragment();
-    CHECK(fm_left.in_motor_mode && fm_right.in_motor_mode,
+    CHECK(enabled(fm_left) && enabled(fm_right),
           "recovery enabled both motors");
     CHECK(fake_now - t_on <= 3500, "enabled within ~3 s of motor power-on");
     int hs_after_enable = handshakesSent();

@@ -11,7 +11,7 @@ Update this file whenever wiring or hardware changes.
 |------|--------|
 | Compute | NVIDIA Jetson (this machine, Ubuntu / Linux tegra) |
 | MCU | **Nucleo-H753ZI** (replacing the Teensy 4.1, 2026-10). Same `firmware/`, one PlatformIO env per board: `nucleo_h753zi` / `teensy41` |
-| Motors | 2× CubeMars **AKH70-16** (branch `akh70-16`; was AK10-9 -- `MOTOR_MODEL` in `firmware/include/config.h`), MIT mode over CAN @ 1 Mbps |
+| Motors | 2× CubeMars **AKH70-16** (branch `akh70-16`; was AK10-9 -- `MOTOR_MODEL` in `firmware/include/config.h`), servo speed mode over CAN @ 1 Mbps (AK10-9: MIT mode) |
 | Lidar | RPLIDAR on `/dev/ttyUSB0`, full 360° minus battery-box mask |
 | IMU | MPU6050 (I2C on the MCU) |
 
@@ -34,8 +34,9 @@ Update this file whenever wiring or hardware changes.
 - Transceiver mode pin MUST be tied low/enabled: SN65HVD230 **RS ≤ 1 kΩ to
   GND**; TJA1051 **S pin LOW**. Floating = silent mode = receive-only —
   this exact fault has eaten days.
-- Motor CAN IDs: left = controller `0x68` (cmd `0x868`),
-  right = `0x69` (cmd `0x869`).
+- Motor CAN IDs, AKH70-16: left = `1` (speed cmd `0x301`, status `0x2901`),
+  right = `2` (`0x302` / `0x2902`). AK10-9: left = `0x68` (MIT cmd `0x868`),
+  right = `0x69` (`0x869`).
 - Link health is exposed live on `/motor_current`
   (see TROUBLESHOOTING.md → "CAN link health").
 
@@ -79,10 +80,18 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   (AK10-9: 28), T +-110 Nm (54); P +-12.56 rad, Kp 0-500, Kd 0-5 unchanged.
   Sources: V3 Drive Software User Manual V1.0.1 MIT "Parameter Range" table,
   product page. Status-frame speed = int16 x 10 ERPM; output rpm = ERPM/21/16.
-  Before driving: set CAN IDs 0x68/0x69, tape-calibrate ERPM_TO_WHEEL_RADPS,
-  re-check SPIN_TORQUE_FF / OVERCURRENT_AMPS (TESTING.md section 35).
+  **Driven in servo speed mode, not MIT** (2026-12-16): extended ID `0x300|id`,
+  4-byte big-endian int32 ERPM, no enable handshake, motors at CAN IDs 1/2.
+  That is the frame the bench firmware that spins these motors uses
+  (Taidamnle/AMR-Testing `Core/Src/speed_test.c`); MIT mode was never seen to
+  work on them. The bench firmware also has a coast/disable frame (`0x0F00|id`,
+  zero length, motor answers status byte 7 = `0x77`) that the robot firmware
+  does not use -- it stops by commanding 0 ERPM, so the drive holds zero speed.
+  Before driving: tape-calibrate ERPM_TO_WHEEL_RADPS, re-check
+  OVERCURRENT_AMPS (TESTING.md section 35).
 
-- Boot: firmware sends the MIT "enter motor mode" handshake to both motors
+- Boot (AK10-9 / MIT builds only; the AKH70-16 servo build sends no handshake
+  and should not twitch): firmware sends the MIT "enter motor mode" handshake to both motors
   **unconditionally**, braked immediately. A small boot twitch is expected.
   (Probe-and-skip was tried and is unsafe: AK10-9s stream status even when
   NOT in MIT mode.)

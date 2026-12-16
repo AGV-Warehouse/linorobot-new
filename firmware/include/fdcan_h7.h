@@ -98,14 +98,14 @@ public:
         return true;
     }
 
-    // ak10 frames are always 8 bytes, so msg.len is not consulted.
+    // ak10 frames are 8 bytes (MIT) or 4 bytes (servo speed).
     bool write(const CAN_message_t &msg)
     {
         FDCAN_TxHeaderTypeDef tx = {};
         tx.Identifier = msg.id;
         tx.IdType = msg.flags.extended ? FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
         tx.TxFrameType = FDCAN_DATA_FRAME;
-        tx.DataLength = FDCAN_DLC_BYTES_8;
+        tx.DataLength = msg.len == 4 ? FDCAN_DLC_BYTES_4 : FDCAN_DLC_BYTES_8;
         tx.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
         tx.BitRateSwitch = FDCAN_BRS_OFF;
         tx.FDFormat = FDCAN_CLASSIC_CAN;

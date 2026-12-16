@@ -959,8 +959,16 @@ identical to `ak10_mit.h` -- so only the MIT ranges change: V +-13 rad/s
 Software User Manual V1.0.1, MIT "Parameter Range" table). The wheel-speed
 scale starts at the manual's formula, 10 ERPM/count / 21 pole pairs / 16:1 =
 0.003117 rad/s per count -- UNCALIBRATED (the same formula is 2.23x off the
-AK10-9's tape-tested value). Gains, torque FF, overcurrent threshold and the
-0x68/0x69 IDs are unchanged and must be re-checked on the new motors.
+AK10-9's tape-tested value). The overcurrent threshold is unchanged and must
+be re-checked on the new motors.
+
+2026-12-16: the AKH70-16 build no longer uses MIT mode. It sends the servo
+speed frame the Taidamnle/AMR-Testing bench firmware spins these motors with:
+extended ID `0x300|id`, 4-byte big-endian int32 ERPM (`MOTOR_SERVO_SPEED` in
+config.h, `sendServoSpeed` in ak10_mit.h), to CAN IDs 1 (left) / 2 (right),
+with no enable handshake. Stop = 0 ERPM (drive holds zero speed). The MIT
+gains, ranges and torque FF are unused in this build; the AK10-9 build is
+unchanged. The host sim checks the servo frames for the default build.
 
 Bench checks (no hardware):
 ```bash
@@ -972,14 +980,17 @@ Plus a packing check: ranges V13/T110/P12.56/Kd5, ERPM scale 0.003117, 0.05 m/s
 AKH70-16 reading AK10-9-range commands would run at 0.46x speed.
 
 On the robot, in order, wheels OFF the floor until step 5:
-1. Set the motor CAN IDs to 0x68 (left) / 0x69 (right) with the CubeMars tool
-   (or change LEFT/RIGHT_MOTOR_ID / _CMD_ID in config.h), and select MIT mode.
+1. Motor CAN IDs are 1 (left) / 2 (right), as on the AMR-Testing bench (or
+   change LEFT/RIGHT_MOTOR_ID in config.h). No mode selection is needed.
 2. Flash: `cd firmware && pio run -e nucleo_h753zi -t upload` (confirm [SUCCESS]).
-3. Boot: wheels do not move at the enable handshake; `ros2 topic echo
+3. Boot: wheels do not move (no handshake is sent); `ros2 topic echo
    /motor_current --once --field data` shows frames rx climbing and CAN errors 0/0.
 4. Wheels up, teleop at 0.05 m/s: both wheels turn the right way, break away
-   from rest without lurching (tune SPIN_TORQUE_FF), /motor_current well under
-   OVERCURRENT_AMPS (re-set it to ~2x the normal draw).
+   from rest without lurching, /motor_current well under OVERCURRENT_AMPS
+   (re-set it to ~2x the normal draw). Speed commands are not ramped by the
+   firmware: start at 0.05 m/s and watch the current on a step before going
+   faster. If a wheel does not turn, check `/motor_current` [3] (last raw CAN
+   id) reads 0x2901/0x2902 = 10497/10498.
 5. Floor, tape test (section 4): drive a measured 1.5 m, divide
    ERPM_TO_WHEEL_RADPS by (reported / actual), re-flash, repeat to +-0.05 m.
    Quick cross-check: compare /odom/unfiltered with /odom_rf2o over a drive.

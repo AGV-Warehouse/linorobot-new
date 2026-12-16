@@ -2,7 +2,10 @@
 
 > Motor model is selected by `MOTOR_MODEL` in `include/config.h` (AKH70-16 by
 > default on the `akh70-16` branch, `-DMOTOR_MODEL=MOTOR_AK10_9` for the old
-> motors). Both speak the same CubeMars V3 protocol; only the MIT ranges and
+> motors). The AKH70-16 build drives the motors in **servo speed mode**
+> (`0x300|id`, int32 ERPM, CAN IDs 1/2, no handshake -- `MOTOR_SERVO_SPEED`);
+> the MIT notes below apply to the AK10-9 build only.
+> Both speak the same CubeMars V3 protocol; only the MIT ranges and
 > gearing differ. See HARDWARE.md "Motors / firmware behavior".
 
 Builds for a **Teensy 4.1** (`-e teensy41`) or a **Nucleo-H753ZI**

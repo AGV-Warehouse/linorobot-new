@@ -1,6 +1,6 @@
 // linorobot2-compatible base firmware for Teensy 4.1 or Nucleo-H753ZI
-//   2x CubeMars AKH70-16 (or AK10-9, MOTOR_MODEL in config.h; MIT mode over
-//   CAN) + optional MPU6050 + micro-ROS.
+//   2x CubeMars AKH70-16 (servo speed mode over CAN) or AK10-9 (MIT mode),
+//   MOTOR_MODEL in config.h, + optional MPU6050 + micro-ROS.
 //
 // Talks to the robot computer over USB serial via micro-ROS. The agent is
 // launched by linorobot2_bringup:

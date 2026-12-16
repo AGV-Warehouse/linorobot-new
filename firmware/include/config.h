@@ -17,19 +17,9 @@
 // before (MOTOR_MODEL below). IDs/gains were set on the AK10-9s with the
 // known-good bench-test sketch (teensy41_can1_can3_test.ino).
 //
-// AKH70-16: set each motor's CAN ID to 0x68 (left) / 0x69 (right) with the
-// CubeMars upper-computer tool before first power-up on the robot, or change
-// the IDs here -- factory IDs are not 0x68/0x69.
-//
-// MOTOR1 = LEFT wheel, MOTOR2 = RIGHT wheel.
-// Command IDs are the MIT command frame IDs (extended), one per motor.
-// The low byte of the controller ID is what the motor reports in feedback
-// byte 0, used to route incoming frames to the right motor.
+// MOTOR1 = LEFT wheel, MOTOR2 = RIGHT wheel. CAN IDs and command frame IDs
+// are per motor model, in the MOTOR_MODEL block below.
 // ---------------------------------------------------------------------------
-#define LEFT_MOTOR_ID        0x68    // controller ID (feedback byte 0)
-#define RIGHT_MOTOR_ID       0x69
-#define LEFT_MOTOR_CMD_ID    0x868   // MIT command frame ID (extended)
-#define RIGHT_MOTOR_CMD_ID   0x869
 
 // Direction: +1.0 means "positive wheel velocity pushes the robot forward".
 // On a mirrored left/right drivetrain one side is usually negated.
@@ -101,6 +91,16 @@
 #define T_MAX  ( 110.0f)
 #define MOTOR_POLE_PAIRS      21
 #define MOTOR_GEAR_RATIO      16.0f
+// The AKH70-16s are driven in SERVO speed mode, not MIT: that is the frame
+// the bench firmware that spins these motors uses (Taidamnle/AMR-Testing,
+// speed_test.c; V3 manual 2.1.4) -- extended ID 0x300|id, 4-byte big-endian
+// int32 ERPM, no enable handshake. MIT mode is unproven on them. The motors
+// are at CAN IDs 1 (left) / 2 (right), as on that bench.
+#define MOTOR_SERVO_SPEED
+#define LEFT_MOTOR_ID        1       // low byte of the 0x29xx status frame ID
+#define RIGHT_MOTOR_ID       2
+#define LEFT_MOTOR_CMD_ID    (0x300 | LEFT_MOTOR_ID)   // servo speed frame
+#define RIGHT_MOTOR_CMD_ID   (0x300 | RIGHT_MOTOR_ID)
 #elif MOTOR_MODEL == MOTOR_AK10_9
 #define MOTOR_NAME            "AK10-9"
 #define V_MIN  (-28.0f)
@@ -109,6 +109,10 @@
 #define T_MAX  ( 54.0f)
 #define MOTOR_POLE_PAIRS      21
 #define MOTOR_GEAR_RATIO      9.0f
+#define LEFT_MOTOR_ID        0x68    // low byte of the 0x29xx status frame ID
+#define RIGHT_MOTOR_ID       0x69
+#define LEFT_MOTOR_CMD_ID    0x868   // MIT command frame ID (extended)
+#define RIGHT_MOTOR_CMD_ID   0x869
 #else
 #error "Unknown MOTOR_MODEL"
 #endif
