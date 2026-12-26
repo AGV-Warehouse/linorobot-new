@@ -138,8 +138,8 @@ they are (how to: TESTING.md section 60).
   the collision monitor and cart parking all use `/scan`.
 - **Either lidar failing stops `/scan`**, and the collision monitor then stops
   the robot.
-- **Layout: two diagonally opposite corners** (which pair: to be decided; the
-  figures are the same either way). How far in they sit decides what they see.
+- **Layout: `lidar_1` = front left corner, `lidar_2` = rear right corner.**
+  How far in they sit decides what they see.
   Calculated for the 0.55 m square body and the S2's 77 mm width:
 
   | Lidar centre | Blind floor around the robot | Width incl. lidars |

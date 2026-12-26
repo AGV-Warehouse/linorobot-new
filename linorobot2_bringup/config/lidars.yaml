@@ -7,12 +7,12 @@
 # x, y: metres from base_footprint (wheel-axle centre), x forward, y left.
 # yaw:  radians, where the lidar's own 0 deg points (0 = robot front, + = left).
 # Assumes both units are mounted upright and at the same height.
-lidar_1:
+lidar_1:  # FRONT LEFT corner: x and y both positive
   port: null
   x: null
   y: null
   yaw: null
-lidar_2:
+lidar_2:  # REAR RIGHT corner: x and y both negative
   port: null
   x: null
   y: null
