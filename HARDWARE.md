@@ -138,6 +138,20 @@ they are (how to: TESTING.md section 60).
   the collision monitor and cart parking all use `/scan`.
 - **Either lidar failing stops `/scan`**, and the collision monitor then stops
   the robot.
+- **Layout: two diagonally opposite corners** (which pair: to be decided; the
+  figures are the same either way). How far in they sit decides what they see.
+  Calculated for the 0.55 m square body and the S2's 77 mm width:
+
+  | Lidar centre | Blind floor around the robot | Width incl. lidars |
+  |---|---|---|
+  | On the corner, or further out | none | 0.627 m or more: **does not fit the 0.60 m cart gap** |
+  | 2 cm inside, in a 6 cm corner notch | 33 % of the 0.3 m strip behind | 0.587 m |
+  | 4 cm inside, in an 8 cm corner notch | 55 % of the 0.3 m strip behind | 0.55 m |
+  | **4 cm inside, body open all round at lidar height** | none, except behind posts | 0.55 m |
+
+  The last row is the one that suits cart parking. If the lidars stick out past
+  0.55 m, the footprint must grow everywhere it is set: both Nav2 configs,
+  `footprint_laser_filter.yaml`, and the bridge's parking and cart code.
 - **Mount both upright and at the same height.** Cart parking matches cart legs
   at lidar height, so a new height means re-measuring the cart.
 - **USB:** both units use the same CP2102 adapter (`10c4:ea60`), so each is
