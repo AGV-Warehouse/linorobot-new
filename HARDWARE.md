@@ -1,7 +1,17 @@
-# HARDWARE — what this robot physically is
+# HARDWARE — robot 2.0 (branch `2.0-robot`)
 
 Single source of truth for boards, wiring, ports, and physical quirks.
 Update this file whenever wiring or hardware changes.
+
+## Changes from robot 1.0
+
+| | Robot 1.0 | Robot 2.0 | Software on this branch |
+|---|---|---|---|
+| Motors | 2× AK10-9, MIT mode | 2× **AKH70-16**, servo speed mode | Firmware merged, **odometry uncalibrated** |
+| Lidar | 1× RPLIDAR A3 | 2× **RPLIDAR S2** | **Not done** — launch, filter and Nav2 still expect one A3 |
+
+Everything else is carried over. **TBD** = not measured or decided yet; fill it
+in from the robot, do not guess.
 
 ## Overview
 
@@ -11,9 +21,10 @@ Update this file whenever wiring or hardware changes.
 |------|--------|
 | Compute | NVIDIA Jetson (this machine, Ubuntu / Linux tegra) |
 | MCU | **Nucleo-H753ZI** (replacing the Teensy 4.1, 2026-10). Same `firmware/`, one PlatformIO env per board: `nucleo_h753zi` / `teensy41` |
-| Motors | 2× CubeMars **AK10-9**, MIT mode over CAN @ 1 Mbps |
-| Lidar | RPLIDAR on `/dev/ttyUSB0`, full 360° minus battery-box mask |
-| IMU | MPU6050 (I2C on the MCU) |
+| Motors | 2× CubeMars **AKH70-16** (`MOTOR_MODEL` in `firmware/include/config.h`), servo speed mode over CAN @ 1 Mbps |
+| Lidar | 2× **RPLIDAR S2**, USB serial @ 1000000 baud (see "Lidars") |
+| Camera | Intel RealSense D435i (see "Camera") |
+| IMU | MPU6050. `robot.launch.py` reads it on **Jetson I2C bus 7**, address `0x68`; the MCU can also host one (below). Wire only one: both publish `imu/data` |
 
 ## Serial / ports
 
@@ -22,7 +33,8 @@ Update this file whenever wiring or hardware changes.
   Teensy: USB CDC (baud nominal). Nucleo: USART3 (PD8/PD9) → the ST-LINK
   virtual COM port on CN1 — a real UART, so firmware and agent baud must
   match. The port survives MCU resets and flashes.
-- `/dev/ttyUSB0` — RPLIDAR.
+- Two RPLIDAR S2s — device names TBD, see "Lidars". Do not rely on
+  `/dev/ttyUSB0` / `ttyUSB1`: the numbers can swap between boots.
 - Port **8000** — live map web page served by `robot.launch.py`
   (`http://<robot-ip>:8000`, or `ssh -L 8000:localhost:8000`). Used to set
   the AMCL initial pose and click nav goals.
@@ -34,8 +46,9 @@ Update this file whenever wiring or hardware changes.
 - Transceiver mode pin MUST be tied low/enabled: SN65HVD230 **RS ≤ 1 kΩ to
   GND**; TJA1051 **S pin LOW**. Floating = silent mode = receive-only —
   this exact fault has eaten days.
-- Motor CAN IDs: left = controller `0x68` (cmd `0x868`),
-  right = `0x69` (cmd `0x869`).
+- Motor CAN IDs, AKH70-16: left = `1` (speed cmd `0x301`, status `0x2901`),
+  right = `2` (`0x302` / `0x2902`). AK10-9: left = `0x68` (MIT cmd `0x868`),
+  right = `0x69` (`0x869`).
 - Link health is exposed live on `/motor_current`
   (see TROUBLESHOOTING.md → "CAN link health").
 
@@ -72,7 +85,25 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
 
 ## Motors / firmware behavior
 
-- Boot: firmware sends the MIT "enter motor mode" handshake to both motors
+- **AKH70-16** (2026-12-11): CubeMars hollow-shaft planetary,
+  16:1, 21 pole pairs, KV41, 48 V, 26/78 Nm rated/peak, 6.5/19.5 A rated/peak,
+  105 rpm no-load. Same CubeMars "V3 drive software" CAN protocol as the AK10-9
+  (MIT frame and servo status frame identical); MIT ranges differ: V +-13 rad/s
+  (AK10-9: 28), T +-110 Nm (54); P +-12.56 rad, Kp 0-500, Kd 0-5 unchanged.
+  Sources: V3 Drive Software User Manual V1.0.1 MIT "Parameter Range" table,
+  product page. Status-frame speed = int16 x 10 ERPM; output rpm = ERPM/21/16.
+  **Driven in servo speed mode, not MIT** (2026-12-16): extended ID `0x300|id`,
+  4-byte big-endian int32 ERPM, no enable handshake, motors at CAN IDs 1/2.
+  That is the frame the bench firmware that spins these motors uses
+  (Taidamnle/AMR-Testing `Core/Src/speed_test.c`); MIT mode was never seen to
+  work on them. The bench firmware also has a coast/disable frame (`0x0F00|id`,
+  zero length, motor answers status byte 7 = `0x77`) that the robot firmware
+  does not use -- it stops by commanding 0 ERPM, so the drive holds zero speed.
+  Before driving: tape-calibrate ERPM_TO_WHEEL_RADPS, re-check
+  OVERCURRENT_AMPS (TESTING.md section 59).
+
+- Boot (AK10-9 / MIT builds only; the AKH70-16 servo build sends no handshake
+  and should not twitch): firmware sends the MIT "enter motor mode" handshake to both motors
   **unconditionally**, braked immediately. A small boot twitch is expected.
   (Probe-and-skip was tried and is unsafe: AK10-9s stream status even when
   NOT in MIT mode.)
@@ -82,11 +113,51 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   brakes both motors until a zero cmd_vel releases it (teleop space bar).
 - Calibrated constants in `firmware/include/config.h` (hardware
   measurements — recalibrate, don't look up):
-  - `ERPM_TO_WHEEL_RADPS = 0.01237` (tape test 2026-07-20, TESTING.md §4)
+  - `ERPM_TO_WHEEL_RADPS`: AKH70-16 = 0.003117, from the manual's formula,
+    **not measured yet** (the AK10-9's 0.01237 was; it does not carry over)
   - `WHEEL_DIAMETER`, `LR_WHEELS_DISTANCE` — measured on the robot
   - `LEFT_MOTOR_DIR = +1`, `RIGHT_MOTOR_DIR = -1`
 
+## Lidars (2× RPLIDAR S2)
+
+Per unit, from Slamtec's S2 spec page and `sllidar_ros2`:
+
+| | RPLIDAR S2 | A3 it replaces |
+|---|---|---|
+| Baud rate | **1000000** | 256000 |
+| Driver launch file | `sllidar_s2_launch.py`, scan mode `DenseBoost` | `sllidar_a3_launch.py` |
+| Range | 0.05–30 m (90 % reflectivity), 0.05–10 m (10 %) | |
+| Scan | 10 Hz typical, 32 kHz samples, 0.12° | |
+| Size / weight | 77 × 77 × 38.85 mm / 190 g | |
+
+Mounting (from `base_footprint`, x forward, y left; yaw = where the unit's 0° points):
+
+| | Lidar 1 | Lidar 2 |
+|---|---|---|
+| Position on robot | TBD | TBD |
+| x / y / z (m) | TBD | TBD |
+| Yaw | TBD | TBD |
+| USB port path | TBD | TBD |
+| Blocked by the robot itself | TBD | TBD |
+
+- **Device names:** `99-rplidar.rules` matches every CP2102 adapter
+  (`10c4:ea60`), so two units would both claim `/dev/rplidar`. Give each its own
+  name by USB port path; read it with `udevadm info -a -n /dev/ttyUSB0`.
+- **Power:** check that the Jetson's ports or hub can start both units at once;
+  look up the start-up current in the S2 datasheet.
+- **Mount height:** put both at the same height if their scans will be merged
+  into one `/scan`. Cart parking matches cart legs at lidar height, so a new
+  height means re-measuring the cart.
+
+Software still to do, once the mounting table is filled in: two driver nodes
+with their own frames and topics, one self-mask per lidar, one combined `/scan`
+(SLAM and AMCL take a single scan), the boot script's device wait, and cart
+parking's blind-zone assumptions (`cart.hpp`).
+
 ## Physical blind zones & footprint facts
+
+**The lidar mask below is robot 1.0's** (one A3, 0.185 m ahead of centre, turned
+180°). It is still what this branch runs; re-measure it for the two S2s.
 
 - The **battery box sits behind the robot center** and is masked out of
   `/scan` by `linorobot2_bringup/config/box_laser_filter.yaml`
@@ -127,4 +198,4 @@ FDCAN1, wiring per UM2407 Table 20 — straight-through, never crossed:
   (firmware/README.md). Fallback: copy `.pio/build/nucleo_h753zi/firmware.bin`
   onto the `NOD_H753ZI` USB drive.
 - Either board: the MCU stops sending CAN while it flashes, and the motors
-  keep executing their last MIT command — flash with the robot stopped.
+  keep executing their last command — flash with the robot stopped.

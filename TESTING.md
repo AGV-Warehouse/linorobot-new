@@ -1624,3 +1624,53 @@ still turns in place as before.
   cancelled, portal shows ERROR/fault. Fix candidates: re-map S4 (or the
   whole area), or move P-S4 out ~15 cm; check what is at the left front
   corner before the next run. Clear the fault + reconcile before new orders.
+
+## 59. AKH70-16 motors (branch akh70-16)
+
+What changed: `firmware/include/config.h` selects the motor with `MOTOR_MODEL`
+(default `MOTOR_AKH70_16`; `-DMOTOR_MODEL=MOTOR_AK10_9` builds the old one).
+The AKH70-16 uses the same CubeMars V3 CAN protocol as the AK10-9 -- the
+manual's `pack_cmd` layout, field widths and extended MIT ID (`0x800|id`) are
+identical to `ak10_mit.h` -- so only the MIT ranges change: V +-13 rad/s
+(was 28), T +-110 Nm (was 54); P +-12.56, Kp 0-500, Kd 0-5 unchanged (V3 Drive
+Software User Manual V1.0.1, MIT "Parameter Range" table). The wheel-speed
+scale starts at the manual's formula, 10 ERPM/count / 21 pole pairs / 16:1 =
+0.003117 rad/s per count -- UNCALIBRATED (the same formula is 2.23x off the
+AK10-9's tape-tested value). The overcurrent threshold is unchanged and must
+be re-checked on the new motors.
+
+2026-12-16: the AKH70-16 build no longer uses MIT mode. It sends the servo
+speed frame the Taidamnle/AMR-Testing bench firmware spins these motors with:
+extended ID `0x300|id`, 4-byte big-endian int32 ERPM (`MOTOR_SERVO_SPEED` in
+config.h, `sendServoSpeed` in ak10_mit.h), to CAN IDs 1 (left) / 2 (right),
+with no enable handshake. Stop = 0 ERPM (drive holds zero speed). The MIT
+gains, ranges and torque FF are unused in this build; the AK10-9 build is
+unchanged. The host sim checks the servo frames for the default build.
+
+Bench checks (no hardware):
+```bash
+cd firmware/host_sim && g++ -std=c++14 -Wall -Wextra -Istub -I../include sim_boot.cpp -o sim_boot && ./sim_boot   # AKH70-16: ALL SCENARIOS PASS
+g++ -std=c++14 -Wall -Wextra -DMOTOR_MODEL=MOTOR_AK10_9 -Istub -I../include sim_boot.cpp -o sim_ak10 && ./sim_ak10  # AK10-9: PASS
+```
+Plus a packing check: ranges V13/T110/P12.56/Kd5, ERPM scale 0.003117, 0.05 m/s
+(0.833 rad/s) round-trips within one 12-bit LSB. It also showed that an
+AKH70-16 reading AK10-9-range commands would run at 0.46x speed.
+
+On the robot, in order, wheels OFF the floor until step 5:
+1. Motor CAN IDs are 1 (left) / 2 (right), as on the AMR-Testing bench (or
+   change LEFT/RIGHT_MOTOR_ID in config.h). No mode selection is needed.
+2. Flash: `cd firmware && pio run -e nucleo_h753zi -t upload` (confirm [SUCCESS]).
+3. Boot: wheels do not move (no handshake is sent); `ros2 topic echo
+   /motor_current --once --field data` shows frames rx climbing and CAN errors 0/0.
+4. Wheels up, teleop at 0.05 m/s: both wheels turn the right way, break away
+   from rest without lurching, /motor_current well under OVERCURRENT_AMPS
+   (re-set it to ~2x the normal draw). The firmware ramps the speed command at
+   `SERVO_RAMP_RADPS2` (2.1 rad/s^2 = 20 rpm/s = 0.126 m/s^2, up and down; host
+   sim scenario G): publish a raw 0.05 m/s step and the wheels should take
+   ~0.4 s to reach speed and ~0.4 s to stop, with no current spike. If a wheel does not turn, check `/motor_current` [3] (last raw CAN
+   id) reads 0x2901/0x2902 = 10497/10498.
+5. Floor, tape test (section 4): drive a measured 1.5 m, divide
+   ERPM_TO_WHEEL_RADPS by (reported / actual), re-flash, repeat to +-0.05 m.
+   Quick cross-check: compare /odom/unfiltered with /odom_rf2o over a drive.
+6. Re-run the turn-rate calibration (section 19) for LR_WHEELS_DISTANCE if the
+   wheels or their mounting changed.
