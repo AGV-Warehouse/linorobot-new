@@ -8,10 +8,9 @@ Update this file whenever wiring or hardware changes.
 | | Robot 1.0 | Robot 2.0 | Software on this branch |
 |---|---|---|---|
 | Motors | 2× AK10-9, MIT mode | 2× **AKH70-16**, servo speed mode | Firmware merged, **odometry uncalibrated** |
-| Lidar | 1× RPLIDAR A3 | 2× **RPLIDAR S2** | **Not done** — launch, filter and Nav2 still expect one A3 |
+| Lidar | 1× RPLIDAR A3 | 2× **RPLIDAR S2** | Merged into `/scan`; **will not start until ports and mounting are set** |
 
-Everything else is carried over. **TBD** = not measured or decided yet; fill it
-in from the robot, do not guess.
+Everything else is carried over.
 
 ## Overview
 
@@ -33,7 +32,7 @@ in from the robot, do not guess.
   Teensy: USB CDC (baud nominal). Nucleo: USART3 (PD8/PD9) → the ST-LINK
   virtual COM port on CN1 — a real UART, so firmware and agent baud must
   match. The port survives MCU resets and flashes.
-- Two RPLIDAR S2s — device names TBD, see "Lidars". Do not rely on
+- Two RPLIDAR S2s — named by USB socket, see "Lidars". Do not rely on
   `/dev/ttyUSB0` / `ttyUSB1`: the numbers can swap between boots.
 - Port **8000** — live map web page served by `robot.launch.py`
   (`http://<robot-ip>:8000`, or `ssh -L 8000:localhost:8000`). Used to set
@@ -130,40 +129,29 @@ Per unit, from Slamtec's S2 spec page and `sllidar_ros2`:
 | Scan | 10 Hz typical, 32 kHz samples, 0.12° | |
 | Size / weight | 77 × 77 × 38.85 mm / 190 g | |
 
-Mounting (from `base_footprint`, x forward, y left; yaw = where the unit's 0° points):
+**Ports and mounting live in `linorobot2_bringup/config/lidars.yaml`**, the only
+place to edit them. They are not measured yet; the robot refuses to start until
+they are (how to: TESTING.md section 60).
 
-| | Lidar 1 | Lidar 2 |
-|---|---|---|
-| Position on robot | TBD | TBD |
-| x / y / z (m) | TBD | TBD |
-| Yaw | TBD | TBD |
-| USB port path | TBD | TBD |
-| Blocked by the robot itself | TBD | TBD |
-
-- **Device names:** `99-rplidar.rules` matches every CP2102 adapter
-  (`10c4:ea60`), so two units would both claim `/dev/rplidar`. Give each its own
-  name by USB port path; read it with `udevadm info -a -n /dev/ttyUSB0`.
+- **Data path:** `/lidar_N/scan` → body mask → `/lidar_N/scan_filtered` → merged
+  `/scan`, 1440 points as seen from `base_footprint`. SLAM, AMCL, the costmaps,
+  the collision monitor and cart parking all use `/scan`.
+- **Either lidar failing stops `/scan`**, and the collision monitor then stops
+  the robot.
+- **Mount both upright and at the same height.** Cart parking matches cart legs
+  at lidar height, so a new height means re-measuring the cart.
+- **USB:** both units use the same CP2102 adapter (`10c4:ea60`), so each is
+  named by its socket. Moving a plug means updating `lidars.yaml`.
 - **Power:** check that the Jetson's ports or hub can start both units at once;
   look up the start-up current in the S2 datasheet.
-- **Mount height:** put both at the same height if their scans will be merged
-  into one `/scan`. Cart parking matches cart legs at lidar height, so a new
-  height means re-measuring the cart.
-
-Software still to do, once the mounting table is filled in: two driver nodes
-with their own frames and topics, one self-mask per lidar, one combined `/scan`
-(SLAM and AMCL take a single scan), the boot script's device wait, and cart
-parking's blind-zone assumptions (`cart.hpp`).
 
 ## Physical blind zones & footprint facts
 
-**The lidar mask below is robot 1.0's** (one A3, 0.185 m ahead of centre, turned
-180°). It is still what this branch runs; re-measure it for the two S2s.
-
-- The **battery box sits behind the robot center** and is masked out of
-  `/scan` by `linorobot2_bringup/config/box_laser_filter.yaml`
-  (base_footprint frame: x −1.0..−0.10 m, y ±0.5 m). Everything inside the
-  box is a permanent lidar blind spot — this is why the nav recovery BT
-  uses a short 0.15 m BackUp instead of the stock 0.30 m.
+- Only the robot's own 0.55 m square is masked
+  (`footprint_laser_filter.yaml`). Robot 1.0's 0.9 m deep rear mask is gone.
+- **Rear cover is not verified.** What the two lidars see behind the robot
+  depends on where they sit, so the short 0.15 m recovery BackUp and the larger
+  rear gap when parking are kept as they were.
 - Collision monitor footprint: circumscribed radius ≈ 0.39 m. Any scan
   return inside it (robot-mounted part not yet masked, or a real wall)
   zeroes ALL cmd_vel — see TROUBLESHOOTING.md.

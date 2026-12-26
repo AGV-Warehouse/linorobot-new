@@ -200,6 +200,8 @@ kill a source mid-recording (e.g. Ctrl-C the launch briefly).
 
 ## 7. Box laser filter (battery mask replaces the 180° crop)
 
+> Robot 1.0 (one A3) only. Robot 2.0: section 60.
+
 **What changed:** `/scan` now keeps the full 360° minus a box over the battery
 (`linorobot2_bringup/config/box_laser_filter.yaml`, box in `base_footprint`
 frame: x −1.0..−0.10 m, y ±0.5 m). The old crop is still available with
@@ -1674,3 +1676,59 @@ On the robot, in order, wheels OFF the floor until step 5:
    Quick cross-check: compare /odom/unfiltered with /odom_rf2o over a drive.
 6. Re-run the turn-rate calibration (section 19) for LR_WHEELS_DISTANCE if the
    wheels or their mounting changed.
+
+## 60. Two RPLIDAR S2s merged into /scan (robot 2.0)
+
+**What changed:** `robot.launch.py` starts two S2 drivers, masks the robot body
+on each (`footprint_laser_filter.yaml`) and merges them into one `/scan` in
+`base_footprint` (`scan_merger.yaml`). Ports and mounting come from
+`linorobot2_bringup/config/lidars.yaml`; the launch refuses to start while a
+value there is null. The `lidar_port` / `lidar_baudrate` arguments are gone.
+SLAM, AMCL, the costmaps, the collision monitor and cart parking are unchanged:
+they still read `/scan`. The old 0.9 m deep rear battery mask no longer applies.
+
+**Install (once, on the Jetson):**
+
+```bash
+sudo apt install ros-jazzy-scan-2d-merger
+cd ~/linorobot2_ws && colcon build --symlink-install && source install/setup.bash
+sudo install -m 644 src/linorobot-new/linorobot2_bringup/systemd/99-rplidar.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tty
+```
+
+**Fill in `lidars.yaml` (robot stopped, `robot.launch.py` not running):**
+
+1. **port:** plug in one lidar at a time and note the path that appears in
+   `ls -l /dev/serial/by-path/`. Use the full path.
+2. **x, y:** tape-measure from the wheel-axle centre to the lidar centre.
+3. **yaw:** run one driver alone, hold a hand ~30 cm from that lidar in the
+   direction the robot faces, and read the angle. yaw = MINUS that angle, in
+   radians. Repeat for the other one.
+
+   ```bash
+   ros2 launch sllidar_ros2 sllidar_s2_launch.py serial_port:=<port>   # terminal 1
+   python3 lidar_alignment_check.py /scan                              # terminal 2
+   ```
+
+**Test, wheels not driving:** `ros2 launch linorobot2_bringup robot.launch.py`
+
+1. `ros2 topic hz /scan` is ~10 Hz.
+2. In RViz (fixed frame `base_footprint`) show `/lidar_1/scan_filtered` and
+   `/lidar_2/scan_filtered` in two colours. **Pass:** walls and corners seen by
+   both overlap within ~2 cm on every side. Offset = fix x/y; rotated = fix yaw.
+   Cart parking has 2.5 cm a side, so get this right before trying it.
+3. Nothing in `/scan` closer than the body with clear floor all round. A blob
+   that turns with the robot is our own hardware sticking out: add a small box
+   for it in `footprint_laser_filter.yaml`, else the robot will not move.
+4. With navigation up, unplug either lidar: `/scan` stops. Plug it back in and
+   restart the launch.
+
+**Then, robot safe to move:** re-run sections 56 and 57 (wall and cart parking)
+before trusting them: both were tuned on the old lidar. Make a new map if the
+lidar height changed. With an obstacle behind the robot, check where `/scan`
+sees it before relaxing the 0.15 m BackUp or `park_min_gap_back_m`.
+
+**Bench result (no hardware, 2026-12-26):** real launch file, filters, merger,
+slam_toolbox and collision monitor, with two simulated S2s 40 ms out of step at
+opposite corners: `/scan` 10.0 Hz, 1440 points, walls within 1 mm, body hits
+removed, slam_toolbox built a map. With one lidar silenced, `/scan` stopped and
+the collision monitor's `cmd_vel` was 0 when checked from 1.3 s later on.

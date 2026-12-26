@@ -1,0 +1,19 @@
+# scan_2d_merger: /lidar_1 + /lidar_2 -> /scan, seen from base_footprint.
+# Publishes only when BOTH lidars have a fresh scan. If one dies, /scan stops
+# and the Nav2 collision monitor stops the robot (source_timeout, 1 s).
+/**:
+  ros__parameters:
+    scan_topics: ["lidar_1/scan_filtered", "lidar_2/scan_filtered"]
+    merged_frame_id: base_footprint
+    output_topic: scan
+    # The two motors are not synchronised: at 10 Hz the nearest pair is at most
+    # 50 ms apart, plus jitter.
+    sync_slop: 0.06
+    angle_min: -3.141592653589793
+    angle_max: 3.141592653589793
+    # 0.25 deg = 1440 bins. Much finer (the S2 samples every 0.12 deg) leaves empty bins
+    # that split cart legs in the fleet bridge's leg detector.
+    angle_increment: 0.004363323129985824
+    scan_time: 0.1
+    range_min: 0.05
+    range_max: 30.0

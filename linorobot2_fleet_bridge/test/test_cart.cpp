@@ -68,6 +68,38 @@ TEST(Cart, CentredUnderTheCartTheFarLegsAloneGiveTheCentre) {
   EXPECT_NEAR(fix.pose.y,-0.006,0.005);
 }
 
+// Robot 2.0: two lidars merged into 1440 bearings around base_footprint
+// (scan_merger.yaml), body masked. The virtual origin is not a real lidar.
+TEST(Cart, MergedScanOfTwoLidarsFitsTheCart) {
+  CartParams k;k.depth=k.width=0.635;k.leg=0.035;
+  const std::vector<std::vector<Pt>> mounts={{{0.2,0},{-0.2,0}},{{0.22,0.22},{-0.22,-0.22}}};
+  for(const auto& lidars:mounts) for(double x:{1.0,0.6,0.3,0.0}) {
+    const Pose cart{x,0.01,0.03};
+    std::vector<double> bins(1440,INFINITY);
+    for(const auto& o:lidars) for(int i=0;i<3200;++i) {
+      const double a=-PI+2*PI*i/3200, dx=std::cos(a), dy=std::sin(a);
+      double best=INFINITY;
+      for(const auto& l:cart_legs(cart,k)) {
+        const double fx=o.x-l.x, fy=o.y-l.y, b=fx*dx+fy*dy, disc=b*b-(fx*fx+fy*fy-0.0175*0.0175);
+        if(disc>=0 && -b-std::sqrt(disc)>0.05) best=std::min(best,-b-std::sqrt(disc));
+      }
+      const Pt p{o.x+best*dx,o.y+best*dy};
+      if(!std::isfinite(best) || cart_detail::inside_footprint(p,k)) continue;
+      auto& bin=bins[std::lround((std::atan2(p.y,p.x)+PI)/(2*PI/1440))%1440];
+      bin=std::min(bin,std::hypot(p.x,p.y));
+    }
+    std::vector<Pt> pts;
+    for(int i=0;i<1440;++i) {
+      const double a=-PI+i*2*PI/1440, nan=std::nan("");
+      pts.push_back(std::isfinite(bins[i])?Pt{bins[i]*std::cos(a),bins[i]*std::sin(a)}:Pt{nan,nan});
+    }
+    const auto fix=fit_cart(leg_candidates(pts,{0,0},k),{x,0,0},k,&pts,{0,0});
+    ASSERT_TRUE(fix.ok)<<fix.reason<<" at "<<x;
+    EXPECT_EQ(fix.legs,4);                               // near legs stay visible under the cart
+    EXPECT_NEAR(fix.pose.x,x,0.01);EXPECT_NEAR(fix.pose.y,0.01,0.005);EXPECT_NEAR(fix.pose.yaw,0.03,0.02);
+  }
+}
+
 TEST(Cart, SquareCartHeadingSnapsToTheEntryDirection) {
   CartParams k;                                          // 0.64 x 0.64: 90 deg symmetric
   const Pose cart{1.0,0,PI/2+0.02};                      // same legs as yaw 0.02

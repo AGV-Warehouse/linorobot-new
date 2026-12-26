@@ -14,8 +14,6 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 
 REPO="$HOME/linorobot2_ws/src/linorobot-new"
 MAP="${AGV_MAP:-$REPO/linorobot2_navigation/maps/map_new.yaml}"
-LIDAR=/dev/rplidar
-[ -e "$LIDAR" ] || LIDAR=/dev/ttyUSB0   # until the udev rule is installed
 
 wait_for() { # path, label
   for _ in $(seq 120); do [ -e "$1" ] && return 0; sleep 1; done
@@ -25,13 +23,17 @@ wait_for() { # path, label
 case "$1" in
   bringup)
     wait_for /dev/ttyACM0 "Nucleo"
-    wait_for "$LIDAR" "lidar"
+    LIDARS="$(ros2 pkg prefix linorobot2_bringup)/share/linorobot2_bringup/config/lidars.yaml"
+    for port in $(awk '$1 == "port:" {print $2}' "$LIDARS"); do
+      [ "$port" != null ] || { echo "agv-start: lidar port not set in $LIDARS (TESTING.md section 60)" >&2; exit 1; }
+      wait_for "$port" "lidar"
+    done
     if fuser /dev/ttyACM0 >/dev/null 2>&1; then
       echo "agv-start: /dev/ttyACM0 already in use (manual micro-ROS agent?)" >&2
       fuser -v /dev/ttyACM0 >&2 || true
       exit 1
     fi
-    exec ros2 launch linorobot2_bringup robot.launch.py slam:=false lidar_port:="$LIDAR"
+    exec ros2 launch linorobot2_bringup robot.launch.py slam:=false
     ;;
   navigation)
     # Nav2 aborts its lifecycle bringup if odom isn't there yet, and never retries.

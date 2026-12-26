@@ -1,0 +1,19 @@
+# The two RPLIDAR S2s: USB port and mounting. robot.launch.py and the boot
+# script read this file and refuse to start while anything is null.
+# How to measure each value: TESTING.md section 60.
+#
+# port: stable name for the USB socket (ttyUSB0/1 can swap between boots):
+#       ls -l /dev/serial/by-path/
+# x, y: metres from base_footprint (wheel-axle centre), x forward, y left.
+# yaw:  radians, where the lidar's own 0 deg points (0 = robot front, + = left).
+# Assumes both units are mounted upright and at the same height.
+lidar_1:
+  port: null
+  x: null
+  y: null
+  yaw: null
+lidar_2:
+  port: null
+  x: null
+  y: null
+  yaw: null

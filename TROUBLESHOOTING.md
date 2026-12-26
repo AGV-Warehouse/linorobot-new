@@ -123,11 +123,27 @@ Wiring truth in HARDWARE.md. Debug techniques proven on this board
   keeps climbing back to bus-off, the TX path is still broken.
 - Serial symptoms that mimic all of this: stacked agents (section 1).
 
+## No `/scan` (robot 2.0, two lidars)
+
+`/scan` exists only while BOTH lidars deliver; then the collision monitor holds
+the robot still by design. Find the silent one:
+
+```bash
+ros2 topic hz /lidar_1/scan            # ~10 Hz each
+ros2 topic hz /lidar_2/scan
+ros2 topic hz /lidar_1/scan_filtered   # silent while /scan runs: TF missing
+```
+
+Both fine but `/scan` silent: check the launch terminal for `scan_merger`
+errors, and that `ros-jazzy-scan-2d-merger` is installed.
+
 ## Session notes 2026-11-11 (Nucleo + object-boxes bring-up)
 
 Each of these cost real time; check them first next time.
 
 - **Lidar dies at launch: `Error, unexpected error, code: 80008004`.**
+  Robot 2.0: wrong `port` in `linorobot2_bringup/config/lidars.yaml`
+  (`ls -l /dev/serial/by-path/`). Robot 1.0 (one A3):
   `robot.launch.py` defaults `lidar_port:=/dev/rplidar`, a udev symlink that
   does not exist on this Jetson. The RPLIDAR (CP2102) is `/dev/ttyUSB0`:
   launch with `lidar_port:=/dev/ttyUSB0` until a udev rule is added.

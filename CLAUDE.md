@@ -70,7 +70,9 @@ content (`docs/`, `linorobot2_gazebo/`) is mostly untouched reference.
   startup.
 - `linorobot2_navigation/scripts/object_boxes.py` — stamps the operator
   app's object boxes into `/map_nav`, the map the global costmap plans on.
-- `linorobot2_bringup/config/box_laser_filter.yaml` — battery-box scan mask.
+- `linorobot2_bringup/config/lidars.yaml` — USB port and mounting of the two
+  lidars. `footprint_laser_filter.yaml` masks the robot body per lidar;
+  `scan_merger.yaml` merges both into `/scan`.
 - `linorobot2_bringup/launch/robot.launch.py` — main bringup (agent, lidar,
   EKF, map viewer on :8000).
 - `firmware/include/config.h` — wheel geometry, motor dirs, ERPM odometry

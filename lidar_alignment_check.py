@@ -10,8 +10,10 @@
 #
 # Usage (on the Jetson, with the lidar driver running):
 #     python3 lidar_alignment_check.py [scan_topic]
-# Default topic is /scan_raw (the unfiltered 360 deg scan). Use /scan if
-# you are running the driver without the angle filter.
+# Default topic is /lidar_1/scan (unfiltered); pass /lidar_2/scan for the other.
+# Setting up lidars.yaml: run one driver alone and pass /scan (TESTING.md 60).
+# With your hand straight ahead of the robot, the yaw for lidars.yaml is MINUS
+# the printed angle, in radians.
 
 import math
 import sys
@@ -56,7 +58,7 @@ class LidarAlignmentCheck(Node):
 
 
 def main():
-    topic = sys.argv[1] if len(sys.argv) > 1 else '/scan_raw'
+    topic = sys.argv[1] if len(sys.argv) > 1 else '/lidar_1/scan'
     rclpy.init()
     node = LidarAlignmentCheck(topic)
     try:

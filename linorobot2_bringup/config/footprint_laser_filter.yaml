@@ -1,0 +1,19 @@
+# Runs once per lidar, BEFORE the scans are merged: the merge keeps the nearest
+# return per bearing, so a hit on our own body would hide a real obstacle.
+/**:
+  ros__parameters:
+    filter1:
+      name: robot_body
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        # The Nav2 footprint (0.55 m square). Anything of ours sticking out
+        # past it (battery, cables) shows up as an obstacle and holds the robot
+        # still: add a box for it here, as small as possible.
+        box_frame: base_footprint
+        min_x: -0.275
+        max_x: 0.275
+        min_y: -0.275
+        max_y: 0.275
+        min_z: -0.5
+        max_z: 0.5
+        invert: false  # remove points INSIDE the box

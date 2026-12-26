@@ -68,7 +68,7 @@ All commands below run on the robot computer unless noted. SLAM and navigation l
 
 This is the exact terminal-by-terminal sequence for **this robot** (Jetson +
 Teensy 4.1 base over micro-ROS, MPU6050 IMU direct on the Jetson's I2C bus 7,
-RPLIDAR A3). **Every terminal must source ROS first:**
+2x RPLIDAR S2). **Every terminal must source ROS first:**
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -81,10 +81,9 @@ The whole ROS 2 mapping stack now starts from a single launch file, so you only
 need **two terminals** — the map is a browser tab, not a third terminal.
 
 **Terminal 1 — the entire robot stack.** micro-ROS agent (so teleop drives the
-motors), RPLIDAR A3 with the **battery masked out by a box filter** (only the
-scan points hitting the battery box behind the robot are dropped, so it never
-appears as a phantom obstacle while the rest of the rear view stays usable —
-pass `laser_filter_config` to change this), MPU6050 IMU, the
+motors), two RPLIDAR S2s merged into one `/scan` (scan points on the robot's own
+body are dropped first — pass `laser_filter_config` to change this; ports and
+mounting go in `linorobot2_bringup/config/lidars.yaml`), MPU6050 IMU, the
 wheel+IMU EKF odometry (rf2o laser odometry stays on as a cross-check; pass
 `use_ekf:=false` to let it own odometry again), SLAM Toolbox, and the web map
 viewer. One `Ctrl-C` stops all of it:
@@ -111,7 +110,7 @@ Handy arguments:
 ros2 launch linorobot2_bringup robot.launch.py micro_ros:=false    # you push the robot by hand
 ros2 launch linorobot2_bringup robot.launch.py map_viewer:=false   # don't serve port 8000
 ros2 launch linorobot2_bringup robot.launch.py rviz:=true          # local screen / ssh -X
-ros2 launch linorobot2_bringup robot.launch.py lidar_port:=/dev/ttyUSB0 base_serial_port:=/dev/ttyACM0
+ros2 launch linorobot2_bringup robot.launch.py base_serial_port:=/dev/ttyACM0
 ```
 
 Save the map when it looks complete (while SLAM is still running — the map only

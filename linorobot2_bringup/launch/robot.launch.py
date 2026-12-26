@@ -29,8 +29,9 @@
 # with  ssh -L 8000:localhost:8000 <user>@<robot-ip>  and open localhost:8000).
 #
 # Pipeline:
-#   RPLIDAR A3 --360 deg--> /scan_raw
-#   laser_filter --remove battery box--> /scan   (full 360 minus the battery)
+#   2x RPLIDAR S2 --> /lidar_1/scan, /lidar_2/scan  (ports + mounts: lidars.yaml)
+#   laser_filter x2 --remove own body--> /lidar_N/scan_filtered
+#   scan_2d_merger --> /scan                        (both, from base_footprint)
 #   ekf_node (robot_localization) --(odom->base_footprint)--> fuses wheel + IMU
 #   rf2o_laser_odometry --> /odom_rf2o              (diagnostic only, no TF)
 #   mpu6050_imu --> /imu/data                       (published, not owning TF)
@@ -63,25 +64,82 @@
 # Do NOT run this alongside the stock linorobot2 bringup -- its EKF also owns
 # odom->base_footprint and the two would conflict.
 
+import os
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
-    GroupAction,
     IncludeLaunchDescription,
     TimerAction,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, NotSubstitution, PathJoinSubstitution
-from launch_ros.actions import Node, SetRemap
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
+def load_lidars(path):
+    with open(path) as f:
+        lidars = yaml.safe_load(f)
+    missing = [f'{name}.{key}' for name in ('lidar_1', 'lidar_2')
+               for key in ('port', 'x', 'y', 'yaw') if lidars[name][key] is None]
+    if missing:
+        raise RuntimeError(f'{path}: not set yet: {", ".join(missing)} (see TESTING.md section 60)')
+    return lidars
+
+
+def lidar_nodes(name, lidar, filter_config):
+    return [
+        # Same settings as sllidar_ros2's sllidar_s2_launch.py; started directly
+        # because that file has no way to give each unit its own namespace.
+        Node(
+            package='sllidar_ros2',
+            executable='sllidar_node',
+            name='sllidar_node',
+            namespace=name,
+            output='screen',
+            parameters=[{
+                'channel_type': 'serial',
+                'serial_port': lidar['port'],
+                'serial_baudrate': 1000000,
+                'frame_id': name,
+                'inverted': False,
+                'angle_compensate': True,
+                'scan_mode': 'DenseBoost',
+            }],
+        ),
+        Node(
+            package='laser_filters',
+            executable='scan_to_scan_filter_chain',
+            name=f'{name}_filter',
+            output='screen',
+            parameters=[filter_config],
+            # Remaps, not a namespace: fleet.launch.py makes /tf relative.
+            remappings=[('scan', f'{name}/scan'),
+                        ('scan_filtered', f'{name}/scan_filtered')],
+        ),
+        Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name=f'base_to_{name}',
+            arguments=['--x', str(lidar['x']), '--y', str(lidar['y']), '--z', '0',
+                       '--yaw', str(lidar['yaw']),
+                       '--frame-id', 'base_footprint', '--child-frame-id', name],
+        ),
+    ]
+
+
 def generate_launch_description():
+    bringup_config = os.path.join(get_package_share_directory('linorobot2_bringup'), 'config')
+    lidars = load_lidars(os.path.join(bringup_config, 'lidars.yaml'))
     default_laser_filter_config_path = PathJoinSubstitution(
-        [FindPackageShare('linorobot2_bringup'), 'config', 'box_laser_filter.yaml']
+        [FindPackageShare('linorobot2_bringup'), 'config', 'footprint_laser_filter.yaml']
     )
     rviz_config_path = PathJoinSubstitution(
         [FindPackageShare('linorobot2_bringup'), 'rviz', 'slam_imu.rviz']
@@ -95,20 +153,7 @@ def generate_launch_description():
 
     use_ekf = LaunchConfiguration('use_ekf')
 
-    lidar_port = LaunchConfiguration('lidar_port')
-    lidar_baudrate = LaunchConfiguration('lidar_baudrate')
-
     return LaunchDescription([
-        DeclareLaunchArgument(
-            name='lidar_port',
-            default_value='/dev/rplidar',
-            description='RPLIDAR serial port (udev symlink preferred)'
-        ),
-        DeclareLaunchArgument(
-            name='lidar_baudrate',
-            default_value='256000',
-            description='RPLIDAR A3 serial baudrate'
-        ),
         DeclareLaunchArgument(
             name='rviz',
             default_value='false',
@@ -117,9 +162,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             name='laser_filter_config',
             default_value=default_laser_filter_config_path,
-            description='laser_filters chain config. Default masks only the '
-                        'battery box behind the robot; point at '
-                        'angle_laser_filter.yaml for the old front-180 crop.'
+            description='laser_filters chain run on each lidar before merging. '
+                        'Default masks only the robot body.'
         ),
         DeclareLaunchArgument(
             name='micro_ros',
@@ -191,37 +235,21 @@ def generate_launch_description():
                        '--baudrate', LaunchConfiguration('micro_ros_baudrate')],
         ),
 
-        # RPLIDAR A3: the driver publishes the full 360 deg scan, so send it out
-        # on scan_raw and mask the battery with the box filter below.
-        GroupAction([
-            SetRemap(src='scan', dst='scan_raw'),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(PathJoinSubstitution(
-                    [FindPackageShare('sllidar_ros2'), 'launch', 'sllidar_a3_launch.py']
-                )),
-                launch_arguments={
-                    'serial_port': lidar_port,
-                    'serial_baudrate': lidar_baudrate,
-                    'frame_id': 'laser',
-                }.items()
-            ),
-        ]),
-
-        # Mask the battery behind the robot out of scan_raw and republish as
-        # /scan. Default config (box_laser_filter.yaml) keeps the full 360 deg
-        # minus a box over the battery; pass
-        #   laser_filter_config:=<path to angle_laser_filter.yaml>
-        # to restore the old front-180-only crop.
-        Node(
-            package='laser_filters',
-            executable='scan_to_scan_filter_chain',
-            name='laser_filter',
+        *lidar_nodes('lidar_1', lidars['lidar_1'], LaunchConfiguration('laser_filter_config')),
+        *lidar_nodes('lidar_2', lidars['lidar_2'], LaunchConfiguration('laser_filter_config')),
+        # Only shipped as a component, hence the container.
+        ComposableNodeContainer(
+            package='rclcpp_components',
+            executable='component_container',
+            name='scan_merger_container',
+            namespace='',
             output='screen',
-            parameters=[LaunchConfiguration('laser_filter_config')],
-            remappings=[
-                ('scan', 'scan_raw'),
-                ('scan_filtered', 'scan'),
-            ],
+            composable_node_descriptions=[ComposableNode(
+                package='scan_2d_merger',
+                plugin='util::LaserScanMerger',
+                name='scan_merger',
+                parameters=[os.path.join(bringup_config, 'scan_merger.yaml')],
+            )],
         ),
 
         # IMU: publishes /imu/data only (fused by the EKF). The EKF (or rf2o
@@ -266,19 +294,7 @@ def generate_launch_description():
             }],
         ),
 
-        # Mounting offsets (x y z yaw pitch roll).
-        # Lidar is mounted ~185mm forward of the robot's rotation center, with
-        # its 0 deg axis facing the robot's REAR -- hence the 180 deg yaw. The
-        # battery behind the robot is masked by box_laser_filter.yaml, which
-        # relies on this transform being accurate.
-        Node(
-            package='tf2_ros',
-            executable='static_transform_publisher',
-            name='base_to_laser',
-            arguments=['--x', '0.185', '--y', '0', '--z', '0',
-                       '--yaw', '3.141592653589793',
-                       '--frame-id', 'base_footprint', '--child-frame-id', 'laser'],
-        ),
+        # Mounting offset (the lidars' are in lidar_nodes).
         Node(
             package='tf2_ros',
             executable='static_transform_publisher',

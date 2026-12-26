@@ -9,7 +9,7 @@ control and operating mode by safety class.
 | Package | Role | Key Interfaces |
 |---|---|---|
 | `linorobot2_base` / `firmware` | Differential drive kinematics, EKF (`/odom`), MCU micro-ROS | `/cmd_vel`, `/odom`, `odom -> base_footprint` |
-| `linorobot2_bringup` | Lidar driver + battery mask (`/scan`), IMU, `robot.launch.py` | `/scan`, `/imu/data`, `/tf_static` |
+| `linorobot2_bringup` | Two lidar drivers + body mask, merged (`/scan`), IMU, `robot.launch.py` | `/scan`, `/imu/data`, `/tf_static` |
 | `linorobot2_navigation` | Nav2 stack, AMCL, `object_boxes` (`/map_nav`), stored `.yaml/.pgm` maps | `/map`, `/map_nav`, `/amcl_pose`, `/initialpose` |
 
 ## Modular Capability & Control Packages
